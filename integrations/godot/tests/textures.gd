@@ -89,7 +89,7 @@ func test():
 	view.jump()
 	var baked := await photo("baked")
 	var grade := Color(.4,.4,.4)
-	var coat := {"texture":detail,"texture_mean":Color(.25,.25,.25),"texture_strength":.6,"color":grade,"dynamic":true}
+	var coat := {"texture":detail,"texture_mean":Color(.25,.25,.25),"texture_strength":.6,"texture_revision":0,"color":grade,"dynamic":true}
 	view.look = func(_item,_index,m):
 		if m!=layer:return {}
 		return coat
@@ -105,6 +105,15 @@ func test():
 	var slot: int = view._surface_ids.get(layer,-1)
 	check(slot>=0 and view._texture_gain.size()==1,"dynamic detail tracked once")
 	if slot>=0:
+		var first_id := int(view._surfaces[slot*view.SURFACE+8])
+		check((int(view._surfaces[slot*view.SURFACE+11]) & 4)!=0,"normalized paint advertises the streaming fallback")
+		coat.turn = Vector4(1.,1.,.5,0.)
+		view.refresh(stand)
+		view.prepare_geometry()
+		check(int(view._surfaces[slot*view.SURFACE+8])==first_id and view._picture_rows.get(first_id)==1,"UV-only refresh retains the sole registered scan")
+		coat.erase("turn")
+		view.refresh(stand)
+		view.prepare_geometry()
 		view.update_surface(layer,{"color":grade*.5})
 		view.update_surface(layer,{"roughness":.7})
 		check(is_equal_approx(view._surfaces[slot*view.SURFACE],.56),"gain applied once to the live color")
@@ -115,6 +124,10 @@ func test():
 		await frames(4)
 		check(view._surface_rows.get(slot)==2 and view._pictures.size()==1,"two users share the detail scan")
 		var previous := int(view._surfaces[slot*view.SURFACE+8])
+		view.refresh(stand)
+		view.refresh(beside)
+		view.prepare_geometry()
+		check(view._surface_rows.get(slot)==2 and int(view._surfaces[slot*view.SURFACE+8])==previous,"refresh all users without reuploading")
 		coat.texture_strength=1.
 		view.refresh(stand)
 		view.refresh(beside)
@@ -142,6 +155,7 @@ func test():
 		view.jump()
 		var limited := await photo("limited")
 		check(is_equal_approx(view._texture_gain.get(slot,Color.WHITE).r,1.504),"bounded multiplier")
+		check((int(view._surfaces[slot*view.SURFACE+11]) & 4)!=0,"bounded dark paint retains the streaming fallback")
 		check(absf(sample(limited,right).get_luminance()-baseline)<.03 and absf(sample(limited,left).get_luminance()-low)<.03,"clamped scan matches baked paint")
 		var last_id := int(view._surfaces[slot*view.SURFACE+8])
 		scan.fill(Color.RED)
@@ -155,6 +169,14 @@ func test():
 		check(maxf(absf(muted.r-muted.b),absf(muted.r-muted.g))<.04,"remove pigment before filtering")
 		check(not view._picture_keys.has(last_id) and view._pictures.size()==1,"in-place update retires the old revision")
 		beside.queue_free()
+		await frames(2)
+		coat.erase("texture_revision")
+		view.refresh(stand)
+		view.prepare_geometry()
+		var legacy := int(view._surfaces[slot*view.SURFACE+8])
+		view.refresh(stand)
+		view.prepare_geometry()
+		check(legacy>0 and not view._picture_keys.has(legacy),"refresh rereads unversioned paint after the last user")
 	view.look = Callable()
 	stand.queue_free()
 	await frames(4)

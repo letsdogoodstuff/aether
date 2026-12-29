@@ -120,7 +120,9 @@ const RayScene::Ground& RayScene::ground(const Mesh& mesh, std::size_t part, con
 Vec3 ray_base_color(const RenderScene& scene, const SurfaceMaterial& material, bool resident) {
     const Vec3 factor = material.base_color;
     const auto& base = material.textures[SurfaceMaterial::base];
-    if (resident || !base || std::max({factor.x, factor.y, factor.z}) <= 1) return factor;
+    // A dark tint can hide even a large gain. Honour the explicit flag and
+    // keep the high-factor fallback for older hosts that never supplied it.
+    if (resident || !base || (!material.ray_base_average && std::max({factor.x, factor.y, factor.z}) <= 1)) return factor;
 
     // Only read a complete average that is already in memory. Do not request
     // pixels, unpack block compression or change ordinary material defaults.

@@ -127,6 +127,7 @@ std::int64_t number_of(id object) { return static_cast<std::int64_t>(reinterpret
 class AetherLight : public godot::RefCounted {
     GDCLASS(AetherLight, godot::RefCounted)
     static constexpr int kInstance = 16, kLamp = 25, kSurface = 12, kView = 16;
+    static constexpr int RAY_BASE_AVERAGE = 4;
 #ifdef AETHER_GODOT_DECAL
     DecalWatch decal_watch;
 #endif
@@ -235,6 +236,7 @@ class AetherLight : public godot::RefCounted {
 protected:
     static void _bind_methods() {
         using godot::D_METHOD;
+        BIND_CONSTANT(RAY_BASE_AVERAGE);
         godot::ClassDB::bind_method(D_METHOD("start", "shaders", "queue", "width", "height", "radiance", "scale"), &AetherLight::start);
         godot::ClassDB::bind_method(D_METHOD("set_stylized", "values"), &AetherLight::set_stylized);
         godot::ClassDB::bind_method(D_METHOD("stop"), &AetherLight::stop);
@@ -631,9 +633,10 @@ public:
         for (std::int64_t i = 0; i + stride <= surfaces.size(); i += stride) {
             const float* f = surfaces.ptr() + i;
             SurfaceMaterial material{.base_color = vec(f), .emissive = times(vec(f + 5), kNits * static_cast<float>(spill)), .roughness = f[4], .metallic = f[3]};
-            const int flags = stride == kSurface && f[11] >= 0 && f[11] <= 3 ? static_cast<int>(f[11]) : 0;
+            const int flags = stride == kSurface && f[11] >= 0 && f[11] <= (3 | RAY_BASE_AVERAGE) ? static_cast<int>(f[11]) : 0;
             material.ray_emission_tint = (flags & 1) != 0;
             material.emissive_lights = (flags & 2) == 0;
+            material.ray_base_average = (flags & RAY_BASE_AVERAGE) != 0;
             const auto bind = [&](SurfaceMaterial::Slot slot, float id) {
                 const auto it = pictures.find(static_cast<int>(id));
                 if (it == pictures.end()) return;

@@ -220,6 +220,7 @@ var _can_sample_skin := false
 var _skin_sample := 0
 var native_follow := true    # disable to compare against the unfiltered walk
 var _can_filter := false
+var _average_base_flag := 0
 var _follow_entries := PackedInt64Array()  # ordered (object id, first ray row) pairs
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
@@ -292,6 +293,8 @@ var _edited_meshes := {}     # coalesced Mesh.changed notifications
 var _pictures := {}
 var _picture_keys := {}
 var _picture_rows := {}
+var _retiring_images := {}  # explicit revisions await reattachment in the same refresh
+var _refreshing := false
 var _surfaces := PackedFloat32Array()
 var _surface_ids := {}
 var _surface_keys := {}
@@ -344,6 +347,9 @@ func begin(view_camera: Camera3D) -> bool:
 	_light = ClassDB.instantiate("AetherLight")
 	_can_sample_skin = _light.has_method(&"pose_skeleton")
 	_can_filter = _light.has_method(&"follow_candidates")
+	# Older libraries ignore all material flags on an unknown mask.
+	_average_base_flag = ClassDB.class_get_integer_constant(&"AetherLight",&"RAY_BASE_AVERAGE") \
+		if ClassDB.class_has_integer_constant(&"AetherLight",&"RAY_BASE_AVERAGE") else 0
 	if _light.lamp_stride()!=25:
 		problem = "The native library and script use different light layouts"
 		_light = null
@@ -433,6 +439,8 @@ func end() -> void:
 	_pictures.clear()
 	_picture_keys.clear()
 	_picture_rows.clear()
+	_retiring_images.clear()
+	_refreshing = false
 	_surface_ids.clear()
 	_surface_rows.clear()
 	_texture_gain.clear()
@@ -699,6 +707,7 @@ func _drain(most: int) -> void:
 		_edited_meshes.clear()
 		for id in _queue: changed.erase(id)
 		for id: int in changed: _queue.append(id)
+	_refreshing = true
 	while not _queue.is_empty():
 		var node := instance_from_id(_queue.pop_back()) as Node3D
 		if node and node.is_inside_tree() and not node.is_queued_for_deletion() and node.get_world_3d()==_room.world_3d:
@@ -725,6 +734,13 @@ func _drain(most: int) -> void:
 		var node := instance_from_id(_solid.pop_back()) as GeometryInstance3D
 		if node and node.is_inside_tree() and _nodes.has(node.get_instance_id()):
 			_trace(node,_nodes[node.get_instance_id()])
+	_refreshing = false
+	# Learning can remove every owner before tracing reattaches even the
+	# first one. Hold explicitly versioned images only through this pass.
+	if _retiring_images:
+		for id: int in _retiring_images:
+			if _picture_rows.get(id,-1)==0: _remove_picture(id)
+		_retiring_images.clear()
 
 
 func _shader_way(material: Material) -> String:
@@ -1181,10 +1197,11 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 				var neutral: float = clampf(mean[channel],.003,1.) if is_finite(mean[channel]) else 1.
 				gain[channel] = 1.-amount + amount/neutral
 				tint[channel] = neutral*(1.-amount)/maxf(amount,.000001)
-	var revision: int = given.get("texture_revision",0)
+	var revision: Variant = int(given.texture_revision) if given.has("texture_revision") else null
 	var image_id := _picture(texture,cutoff,tint,response,revision)
 	if image_id:
 		color *= gain
+		if gain!=Color.WHITE: flags |= _average_base_flag
 	else:
 		gain = Color.WHITE
 	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b,
@@ -1263,10 +1280,19 @@ func _release_images(slot: int) -> void:
 		if id==0: continue
 		_picture_rows[id] -= 1
 		if _picture_rows[id]==0:
-			_light.remove_picture(id)
-			_pictures.erase(_picture_keys[id])
-			_picture_keys.erase(id)
-			_picture_rows.erase(id)
+			# Unversioned images can be edited in place. A refresh of their
+			# last user still reads the source even if the handle is the same.
+			if _refreshing and _picture_keys[id].back()!=null:
+				_retiring_images[id] = true
+			else:
+				_remove_picture(id)
+
+
+func _remove_picture(id: int) -> void:
+	_light.remove_picture(id)
+	_pictures.erase(_picture_keys[id])
+	_picture_keys.erase(id)
+	_picture_rows.erase(id)
 
 
 # Surfaces marked dynamic by look() can follow changes to the game's lighting
@@ -1293,7 +1319,7 @@ func _clear(material: Material) -> bool:
 	return material is ShaderMaterial and material.shader and "#define TRANSLUCENT" in material.shader.code
 
 
-func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK, response:=NO_DETAIL_RESPONSE, revision:=0) -> int:
+func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK, response:=NO_DETAIL_RESPONSE, revision: Variant=null) -> int:
 	if not texture:
 		return 0
 	var key := [texture.get_instance_id(),cutoff,offset,response,revision]

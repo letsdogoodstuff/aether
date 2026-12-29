@@ -120,6 +120,21 @@ TEST_CASE("pending ray albedo uses the last mip only for an amplified texture") 
     base = {11, 1};
     m.base_color = {1, .5f, .75f};
     CHECK(render::ray_base_color(scene, m, false) == m.base_color);
+
+    // 0.2 paint at 60% detail, neutral texel 0.25. The encoded multiplier
+    // is below one, but showing it raw would be 2.8 times too bright.
+    base = {11, 0};
+    m.base_color = {.56f, .56f, .56f};
+    const auto plain_paint = m;
+    CHECK(render::ray_base_color(scene, plain_paint, false) == m.base_color);
+    m.ray_base_average = true;
+    CHECK(m != plain_paint);
+    CHECK(near(render::ray_base_color(scene, m, false), {.2f, .2f, .2f}, .001f));
+    CHECK(render::ray_base_color(scene, m, true) == m.base_color);
+    base = {11, 1};
+    CHECK(near(render::ray_base_color(scene, m, false), {.56f * linear(128), .56f * linear(64), .56f * linear(8)}, 1e-6f));
+    base = {11, 3};
+    CHECK(render::ray_base_color(scene, m, false) == m.base_color);
 }
 
 TEST_CASE("a model keeps its submeshes' materials and textures") {

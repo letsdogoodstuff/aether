@@ -36,6 +36,9 @@ struct SurfaceMaterial {
     float alpha_cutoff = -1;    // 0 or more: drawn where opacity reaches it, and nowhere else
     // What the alpha mode said, for a mesh whose vertex colours have alpha: see set_alpha.
     bool blends = false;
+    // The base includes the gain of a normalized detail map. Until its
+    // descriptor arrives, rays can use the already-resident mean texel.
+    bool ray_base_average = false;
     float mask_at = -1, mask_opacity = 1;
     float normal_scale = 1, occlusion_strength = 1;
     float emissive_texture_mean = 1;  // luminance, 0 to 1; only steers where rays look for light
