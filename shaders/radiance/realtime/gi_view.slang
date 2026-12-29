@@ -18,10 +18,12 @@ void show(uint2 pixel : SV_DispatchThreadID)
     if (any(pixel >= gi.view.size)) return;
     float depth = gi.depth[pixel], along = gi.view.distance(depth);
     float3 position = gi.view.position(pixel, along), normal = unpack_normal(gi.normal[pixel].x);
-    uint2 tile = pixel / kSpacing;
+    uint2 tile = probe_tile(pixel, gi.spacing);
     uint number = min(tile.y, gi.grid.y - 1) * gi.grid.x + tile.x;
-    // The probe's direction map, two pixels per texel, fills its tile.
-    uint texel = (pixel.y % kSpacing) / 2 * kMap + (pixel.x % kSpacing) / 2;
+    // Keep the 8x8 direction map inside the probe, including partial tiles at the image edges.
+    uint2 local = pixel - tile * gi.spacing;
+    uint2 map_uv = gi.spacing == kWideSpacing ? local / (kWideSpacing / kMap) : local / (kSpacing / kMap);
+    uint texel = map_uv.y * kMap + map_uv.x;
     float3 color = 0;
     switch (gi.shown)
     {

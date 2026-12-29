@@ -17,7 +17,7 @@ void filter(uint group : SV_GroupID, uint t : SV_GroupIndex)
     if (!probe.valid() || (gi.flags & 2) == 0) { gi.filtered[at] = gi.radiance[at]; return; }
     bool grid = group < gi.grid_count();
     uint2 pixel = uint2(probe.pixel & 0xFFFF, probe.pixel >> 16);
-    int2 tile = grid ? int2(group % gi.grid.x, group / gi.grid.x) : int2(pixel / kSpacing);
+    int2 tile = grid ? int2(group % gi.grid.x, group / gi.grid.x) : int2(probe_tile(pixel, gi.spacing));
     float3 n = unpack_normal(probe.normal), d = oct_decode((float2(t % kMap, t / kMap) + 0.5) / kMap);
     float3 sum = own.w >= 0 ? own.rgb : 0;
     float weight = own.w != kNoRay ? 1 : 0, distance = own.w, sky = sky_share(gi.radiance[at]);  // of the same rays as the light
@@ -77,7 +77,7 @@ void add_aimed(uint number, float3 n, inout Sh3 sh, inout float3 exact)
     if (!probe.aims()) return;
     float3 from = leave_surface(probe.position.xyz, n, probe.position.w);
     bool grid = number < gi.grid_count();
-    int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(uint2(probe.pixel & 0xFFFF, probe.pixel >> 16) / kSpacing);
+    int2 tile = grid ? int2(number % gi.grid.x, number / gi.grid.x) : int2(probe_tile(uint2(probe.pixel & 0xFFFF, probe.pixel >> 16), gi.spacing));
     uint others[10], count = 1;
     float4 around[10];  // where they are from here; how far they lie in our plane and face our way
     others[0] = number;

@@ -1,4 +1,4 @@
-// Puts one screen probe into every tile of 16x16 pixels, then more where those cannot stand for a pixel: near edges and on thin
+// Puts one screen probe into every square tile, then more where those cannot stand for a pixel: near edges and on thin
 // objects. Work: one test per 8x8 and per 4x4 pixels, at most `max_adaptive` probes.
 import gi_math;
 import gi_cache;
@@ -85,14 +85,14 @@ void place(uint2 tile : SV_DispatchThreadID)
 {
     if (any(tile >= gi.grid)) return;
     uint at = tile.y * gi.grid.x + tile.x;
-    put(at, make(min(tile * kSpacing + gi.offset, gi.view.size - 1)));
+    put(at, make(min(tile * gi.spacing + gi.offset, gi.view.size - 1)));
     gi.tiles[at * (kTileSlots + 1)] = 0;
 }
 
 // The best similarity among the probes that would be interpolated for this pixel.
 float coverage(uint2 pixel, float3 position, float3 normal, float along)
 {
-    int2 corner = int2(floor((float2(pixel) - float2(gi.offset)) / kSpacing));
+    int2 corner = int2(floor((float2(pixel) - float2(gi.offset)) * gi.inverse_spacing));
     float best = 0;
     for (int i = 0; i < 4; ++i)
     {
@@ -101,7 +101,7 @@ float coverage(uint2 pixel, float3 position, float3 normal, float along)
         Probe p = gi.probes[t.y * gi.grid.x + t.x];
         if (p.valid()) best = max(best, stands_for(p, position, normal, along));
     }
-    uint2 tile = pixel / kSpacing;
+    uint2 tile = probe_tile(pixel, gi.spacing);
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1);
     uint count = min(gi.tiles[list], kTileSlots);
     for (uint i = 0; i < count; ++i)
@@ -126,7 +126,7 @@ void refine(uint2 id, uint step)
     float chance = room / max(1.0, float(step == 8 ? first : second));
     if (chance < 1 && to_unit(hash(pixel.x, pixel.y, gi.frame)) >= chance) return;
 
-    uint2 tile = pixel / kSpacing;
+    uint2 tile = probe_tile(pixel, gi.spacing);
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1);
     uint number;
     InterlockedAdd(gi.probe_counters[kProbeAdaptive], 1, number);

@@ -1,4 +1,6 @@
 // What other passes read through gi_lookup.slang.
+#include <iterator>
+
 #include "gi_gpu.h"
 #include "stage.h"
 
@@ -62,6 +64,37 @@ double mean(const std::vector<Reading>& r) {
 }
 
 }  // namespace
+
+TEST_CASE("the wide grid is shared by GI, probe debug images and reflection lookups") {
+    SceneData d;
+    d.add(box({-2, 0, -2}, {2, 3, 2}, true), matte(0.5f));
+    d.light({.type = RtLightType::point, .position = {0.3f, 2, 0.2f}, .intensity = 1000});
+    Stage s(std::move(d), {-1.5f, 1.6f, 1.5f}, {1, 0.8f, -1}, {.max_adaptive_probes = 60, .probe_spacing = 24});
+    auto& gi = s.runner.gi();
+    CHECK(GiSettings{}.probe_spacing == 16);
+    CHECK(gi.probe_count() == 14 * 8 + 60);  // 320 x 192, so the last column is partial
+    s.frames(24);
+    const auto probes = ok(gi.read_stats()).probes;
+    CHECK(probes >= 14 * 8);
+    CHECK(probes <= gi.probe_count());
+    const auto map = ok(s.runner.show(GiImage::probe_filtered));
+    CHECK(std::ranges::all_of(map.pixels, [](const auto& c) { return std::isfinite(lab::luminance(c)); }));
+    const auto readings = Reader(s).read();
+    const auto lit = std::ranges::count_if(readings, [](const Reading& r) { return r.probes[3] > 0 && Reading::lab_luminance(r.probes) > 0; });
+    CHECK(lit > std::ssize(readings) * 9 / 10);
+
+    for (const auto spacing : {0u, 8u, 20u, 32u}) {
+        auto bad = RealtimeGi::create(device(), s.scene, {.width = 320, .height = 192, .settings = {.probe_spacing = spacing}});
+        REQUIRE_FALSE(bad.has_value());
+        CHECK(bad.error().front().path == "gi.settings.probe_spacing");
+    }
+    // A valid change in place would still leave the existing buffers undersized.
+    gi.settings().probe_spacing = 16;
+    auto commands = ok(device().begin_commands());
+    auto changed = gi.record(commands, {}, {});
+    REQUIRE_FALSE(changed.has_value());
+    CHECK(changed.error().front().path == "gi.settings.probe_spacing");
+}
 
 TEST_CASE("a lookup at a visible surface reads the light that the GI itself uses there") {
     SceneData d;

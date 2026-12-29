@@ -22,12 +22,6 @@ using Pipeline = rhi::Owned<rhi::PipelineHandle>;
 
 constexpr Use kShared = Use::compute_read | Use::compute_write | Use::indirect_args;
 
-// Points of the R2 sequence choose where in its tile each frame's probe sits.
-std::array<std::uint32_t, 2> probe_offset(std::uint32_t frame) {
-    const std::uint32_t x = 0x80000000u + frame * 3242174889u, y = 0x80000000u + frame * 2447445414u;
-    return {x >> 28, y >> 28};
-}
-
 constexpr std::uint32_t kRelitFrames = 24;  // how long after a switch the image's history may be cut short. See unrest.h: under a sun that turns
                                             // or a lamp that flickers, short averages make the image three times as restless
 constexpr std::uint32_t kRelitRun = 16;     // so many frames of one light's changes share an entry of Gi::relits
@@ -207,6 +201,8 @@ rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at(state
 Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene, const GiDesc& desc) {
     const auto bad = [](std::string message, std::string path) { return fail(ErrorCode::invalid_value, std::move(message), std::move(path)); };
     if (desc.width == 0 || desc.height == 0) return bad("the image has no size", "gi.width");
+    const auto spacing = desc.settings.probe_spacing;
+    if (spacing != gpu::kSpacing && spacing != gpu::kWideSpacing) return bad("must be 16 or 24 pixels", "gi.settings.probe_spacing");
     if (!desc.load) return bad("no source of shader programs", "gi.load");
     if (!std::has_single_bit(desc.settings.cache_cells) || desc.settings.cache_cells < 1024 || desc.settings.cache_cells > 1u << 20)
         return bad("must be a power of two from 1024 to 1048576", "gi.settings.cache_cells");
@@ -239,9 +235,11 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
             }
         }
 
-    const std::uint32_t across = (desc.width + gpu::kSpacing - 1) / gpu::kSpacing, down = (desc.height + gpu::kSpacing - 1) / gpu::kSpacing;
+    const auto [across, down] = gpu::probe_grid(desc.width, desc.height, spacing);
     const std::uint64_t cells = desc.settings.cache_cells, tiles = std::uint64_t{across} * down, probes = tiles + desc.settings.max_adaptive_probes;
     s->block.grid = {across, down};
+    s->block.spacing = spacing;
+    s->block.inverse_spacing = 1.0f / static_cast<float>(spacing);
     const std::initializer_list<std::pair<const char*, std::uint64_t>> buffers{
         {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 32}, {"light", cells * 8}, {"cells", cells * 64}, {"links", cells * 256}, {"lots", cells * 8},
         {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
@@ -274,6 +272,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
 Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, const GiInputs& in) {
     State& s = *state_;
     const GiSettings& set = s.desc.settings;
+    if (set.probe_spacing != s.block.spacing) return fail(ErrorCode::invalid_value, "changing spacing requires a new probe grid", "gi.settings.probe_spacing");
     const auto scene = s.scene->view();
     if (!scene) return std::unexpected(scene.error());
     if (changed.number == 0) return fail(ErrorCode::invalid_value, "not the result of RtScene::update", "gi.frame");
@@ -324,7 +323,7 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
     const std::uint32_t materials = std::min(std::max(g.glow_count, changed.stats.materials), kMaxGlows);  // slots of materials that went are used again
     if (recent || materials != g.glow_count || !changed.changes.empty() || changed.distant_light_changed) s.remembers = false;
     g.glow_count = materials;
-    g.previous_offset = probe_offset(s.frame - 1), g.offset = probe_offset(s.frame);
+    g.previous_offset = gpu::probe_offset(s.frame - 1, g.spacing), g.offset = gpu::probe_offset(s.frame, g.spacing);
     const bool aims = set.aim_at_emitters && g.scene.emissive_count > 0;
     const bool noted = std::exchange(s.noted, recent) && g.reset == 0;
     g.max_adaptive = set.max_adaptive_probes, g.bounce_rays = set.bounce_rays, g.max_history = set.max_history;
@@ -447,11 +446,13 @@ GiLookupView RealtimeGi::lookup() const {
     struct Lookup {  // GiLookup in gi_lookup.slang
         gpu::Cache cache;
         rhi::Descriptor probes, tiles, filtered;
-        gpu::uint2 unused{}, grid{}, offset{};
+        std::uint32_t spacing;
+        float inverse_spacing;
+        gpu::uint2 grid{}, offset{};
     };
     const gpu::Gi& g = state_->block;
     static_assert(sizeof(Lookup) == sizeof(GiLookupView));
-    return std::bit_cast<GiLookupView>(Lookup{g.cache, g.probes, g.tiles, g.filtered, {}, g.grid, g.offset});
+    return std::bit_cast<GiLookupView>(Lookup{g.cache, g.probes, g.tiles, g.filtered, g.spacing, g.inverse_spacing, g.grid, g.offset});
 }
 
 Result<void> RealtimeGi::show(rhi::CommandList& c, GiImage image, float scale, rhi::TextureHandle target) {

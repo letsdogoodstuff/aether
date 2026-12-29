@@ -6,7 +6,10 @@ import rt_scene;
 import rt_lights;
 import aether.trace;
 
-public static const uint kSpacing = 16;        // pixels between screen probes
+public static const uint kSpacing = 16;  // default pixels between screen probes
+public static const uint kWideSpacing = 24;
+// Keep integer division by compile-time constants on both paths.
+public uint2 probe_tile(uint2 pixel, uint spacing) { return spacing == kWideSpacing ? pixel / kWideSpacing : pixel / kSpacing; }
 public static const uint kMap = 8;             // a probe's directions: kMap x kMap texels of equal solid angle
 public static const uint kRays = kMap * kMap;  // per probe
 public static const uint kTileSlots = 16;      // adaptive probes per tile
@@ -155,7 +158,8 @@ public struct Gi
     public uint swept_count;       // boxes in `swept`
     public uint unswept;           // of what moved up to this frame, some boxes are forgotten
     public uint glow_count;        // materials in `glows`
-    public uint2 unused;
+    public uint spacing;           // width and height of a tile in drawn pixels
+    public float inverse_spacing;
     public Relit relits[32];
     public Swept swept[16];
 

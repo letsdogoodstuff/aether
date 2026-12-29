@@ -23,7 +23,7 @@ float weight_of(Probe p, float share, float3 position, float3 normal, float alon
 }
 float slot_share(Probe p, uint2 pixel, float2 shift)
 {
-    float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel) - shift * 0.5) / kSpacing;
+    float2 away = abs(float2(p.pixel & 0xFFFF, p.pixel >> 16) - float2(pixel) - shift * 0.5) * gi.inverse_spacing;
     return saturate(1 - away.x) * saturate(1 - away.y) + 0.001;
 }
 float nearness(float away, float reach) { return 0.01 + exp2(-square(away / reach)); }
@@ -46,11 +46,12 @@ void integrate_pixel<let switched : bool>(uint2 pixel)
     for (uint i = 4; i < 9; ++i) basis_scaled[i] *= 0.25;
 
     // Looking up from a random place nearby turns the grid's pattern into noise, which the temporal filter removes.
+    // Keep the original eight-pixel radius even on the wider grid so thin edges do not borrow light from farther away.
     float2 shift = 0;
     if ((gi.flags & 4) != 0) shift = (float2(gradient_noise(pixel, gi.frame), gradient_noise(pixel.yx + 71, gi.frame)) - 0.5) * kSpacing;
-    float2 at = (float2(pixel) + shift - float2(gi.offset)) / kSpacing, corner = floor(at), f = at - corner;
+    float2 at = (float2(pixel) + shift - float2(gi.offset)) * gi.inverse_spacing, corner = floor(at), f = at - corner;
     float4 shares = float4((1 - f.x) * (1 - f.y), f.x * (1 - f.y), (1 - f.x) * f.y, f.x * f.y) + 0.001;
-    uint2 tile = pixel / kSpacing;
+    uint2 tile = probe_tile(pixel, gi.spacing);
     uint list = (tile.y * gi.grid.x + tile.x) * (kTileSlots + 1), count = min(gi.tiles[list], kTileSlots);
 
     // First how far each probe stands for the pixel. Their light is read afterwards, and only of those that do: that is the larger part.
