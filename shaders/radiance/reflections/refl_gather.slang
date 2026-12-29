@@ -167,6 +167,17 @@ Now glossy_now(uint2 pixel, Pixel p)
     float near = 1 / max(rays.near_weight, 1e-6);
     o.light = a * rays.mean() + b * probes.light;
     o.spread = sqrt(a * a * rays.variance() + b * b * probes.variance);
+    // One ray has zero sample variance even if it is the only sample
+    // left on a thin bevel. Don't clamp the whole reprojected average
+    // to it. Estimate support by the effective number of lobe samples,
+    // leaving mirror rays and dense gathers alone.
+    if (interval > 1 && rays.weight > 1e-6)
+    {
+        float concentration = rays.weight2 / (rays.weight * rays.weight);
+        float uncertain = a * smoothstep(0.125, 0.625, concentration);
+        o.spread = max(o.spread, uncertain * (rays.radiance / rays.weight));
+        o.confidence *= 1 - 0.70 * uncertain;
+    }
     o.distance = min(1 / max(a * rays.nearness * near + b * probes.nearness, 1e-6), kFar);
     o.motion = rays.motion * near;
     return o;

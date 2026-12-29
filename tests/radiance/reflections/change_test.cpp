@@ -1,5 +1,5 @@
 // Reflections while things change, judged by single frames.
-#include "stage.h"
+#include "truth.h"
 
 #include <algorithm>
 
@@ -114,4 +114,54 @@ TEST_CASE("a mirror follows something that moves, without a trail") {
     const double lag = difference(moving, settled), whole = difference(before.result(), settled);
     MESSAGE("a frame in motion differs from the settled one by ", lag, "; the image 30 frames before by ", whole);
     CHECK(lag < 0.25 * whole);
+}
+
+TEST_CASE("a narrow ceiling strip stays steady while walking along polished slats") {
+    // The eye travels parallel to both the slats and the lamp. Well away from the ends the reflection should stay at
+    // the same screen coordinates, although the surface moves by more than a pixel a frame. The gaps leave some
+    // pixels with very few suitable rays. The mirror direction at the centre of the image meets the middle of the strip.
+    SceneData d;
+    d.uniform_sky(0.5f);
+    d.add(quad({0, -0.02f, 0}, {4, 0, 0}, {0, 0, -2}), matte(0));
+    for (int i = -16; i <= 16; ++i)
+        d.add(quad({0, 0, 0.1f * static_cast<float>(i)}, {4, 0, 0}, {0, 0, -0.039f}), metal(0.3f));
+    d.add(quad({0, 2, -3.6f}, {5.5f, 0, 0}, {0, 0, 0.035f}), matte(0, 1200));
+    constexpr std::uint32_t w = 256, h = 160;
+    Stage s(std::move(d), {0, 1, 1.8f}, {0, 0, 0}, {}, w, h);
+    s.frames(48);
+    const Truth exact = truth(s, 256);
+    const auto band = [](std::uint32_t y) { return y >= h / 2 - 8 && y < h / 2 + 8 ? 0u : 1u; };
+    std::array<double, 2> reference{}, measured{};
+    std::vector<double> peaks, before, middle;
+    constexpr int frames = 32;
+    for (int f = 0; f < frames; ++f) {
+        const float x = 0.018f * static_cast<float>(f + 1);
+        s.eye = lab::look({x, 1, 1.8f}, {x, 0, 0}, Stage::kFovY, static_cast<float>(w) / h);
+        s.frames(1);
+        auto now = reflected(s);
+        for (std::uint32_t y = h / 2 - 24; y < h / 2 + 24; ++y)
+            for (std::uint32_t col = w / 4; col < 3 * w / 4; ++col) {
+                const std::size_t i = std::size_t{y} * w + col;
+                if (f == 0) reference[band(y)] += exact.light[i];
+                measured[band(y)] += now[i] / frames;
+                // A flash rises above BOTH adjacent frames. Ignore transitions into a gap as the sample jitters.
+                // The energy checks still count every pixel, including black ones and the light beside the core.
+                if (f >= 2 && before[i] > 0 && middle[i] > 0 && now[i] > 0)
+                    peaks.push_back(std::max(0.0, middle[i] - std::max(before[i], now[i])));
+            }
+        before = std::move(middle);
+        middle = std::move(now);
+    }
+    REQUIRE(peaks.size() > 50000);
+    REQUIRE(reference[0] > 0);
+    REQUIRE(reference[1] > 0);
+    std::sort(peaks.begin(), peaks.end());
+    const double core = reference[0] / (16 * w / 2);
+    const double tail = peaks[peaks.size() * 999 / 1000] / core;
+    MESSAGE("one-frame flashes / reference core: p99.9 ", tail, ", worst ", peaks.back() / core,
+            ", samples ", peaks.size(), "; moving / reference light: core ", measured[0] / reference[0], ", sides ", measured[1] / reference[1]);
+    CHECK(tail < 0.8);
+    CHECK(peaks.back() / core < 4);
+    CHECK(close(measured[0] / reference[0], 1, 0.12));
+    CHECK(close(measured[1] / reference[1], 1, 0.12));
 }
