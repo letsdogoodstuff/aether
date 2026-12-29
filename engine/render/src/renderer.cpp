@@ -1625,7 +1625,7 @@ struct Renderer::Impl {
     bool scaled() const { return targets.shown != Extent{targets.width, targets.height}; }
     // The part of the pixels shown that get a new sample with each picture.
     float share() const { return static_cast<float>(targets.width) * static_cast<float>(targets.height) / (static_cast<float>(targets.shown.width) * static_cast<float>(targets.shown.height)); }
-    // The picture has the shape of the output, however the drawn size was rounded.
+    // Our camera has the shape of the output, however the drawn size was rounded.
     gpu::Frame frame_of(const RenderCamera& camera, std::uint32_t index, float exposure, bool still, const std::array<float, 2>* given = nullptr) const {
         const Extent s = targets.shown;
         const gpu::float2 jitter = given != nullptr ? gpu::float2{(*given)[0], (*given)[1]} : still && scaled() ? rest_jitter(index) : frame_jitter(index);  // in drawn pixels
@@ -2679,6 +2679,7 @@ struct Renderer::Impl {
         std::uint32_t fades = 0;  // pictures until only it is shown
         std::shared_ptr<const RenderScene> scene;  // of the last picture, with its camera, settings and exposure
         RenderCamera camera;
+        Extent projection{};
         Settings settings;
         std::optional<float> ev100, measured;  // without compensation
         std::uint64_t counts_from = 0;         // the first picture whose measurement says something about what is there now
@@ -2742,8 +2743,9 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     while (live.running.size() >= 2 || (!live.running.empty() && device.finished(live.running.front().done))) AETHER_CHECK(collect(out));
 
     const Extent shown{request.width, request.height}, drawn = drawn_size(request.settings, shown);
+    const Extent projection = request.painted && request.painted->drawn_aspect ? drawn : shown;
     const bool other_world = lit_world != request.scene->world;
-    const bool other_size = Extent{targets.width, targets.height} != drawn || targets.shown != shown;
+    const bool other_size = Extent{targets.width, targets.height} != drawn || targets.shown != shown || live.projection != projection;
     // Light that was switched off fades from what the world remembers. Its last thousandths are too little to see, until a fixed exposure opens
     // by stops in the same picture: then a day that is over stays white for seconds. What was gathered for other eyes is of no use to these.
     const bool other_eyes = request.ev100 && live.ev100 && *live.ev100 - *request.ev100 >= kCoarse;
@@ -2853,8 +2855,13 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.ev100 = *live.ev100 - compensation;
     const float exposure = exposure_scale(out.ev100);
 
-    gpu::Frame frame = frame_of(now, static_cast<std::uint32_t>(live.number % 4096) + 1, exposure, still, request.painted ? &request.painted->jitter : nullptr);
-    frame.previous_clip_from_world = clip_from_world(before, before.transform, request.width, request.height);
+    // Match the projection that produced the depth. Even a fraction of a pixel
+    // can put a shadow ray behind the surface it is supposed to leave.
+    const auto index = static_cast<std::uint32_t>(live.number % 4096) + 1;
+    gpu::Frame frame = request.painted && request.painted->drawn_aspect
+        ? make_frame(now, drawn.width, drawn.height, request.painted->jitter, exposure, index, light_count)
+        : frame_of(now, index, exposure, still, request.painted ? &request.painted->jitter : nullptr);
+    frame.previous_clip_from_world = clip_from_world(before, before.transform, projection.width, projection.height);
 
     std::optional<TextureHandle> back;
     if (onto) {
@@ -2990,6 +2997,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.scene = chosen;
     live.meshes_named = request.scene->meshes.size();
     live.camera = now;
+    live.projection = projection;
     live.settings = request.settings;
     out.number = live.number++;
     out.whole = beginning.whole;

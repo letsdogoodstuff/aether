@@ -160,6 +160,9 @@ struct PaintedSurfaces {
     std::array<float, 2> jitter{}, jitter_before{};  // where in a pixel its sample lies, from the centre, in drawn pixels, y down
     float glow = 1;      // nits of a color of 1
     bool still = false;  // nothing has moved since the picture before, the camera included
+    // True if the host projects its camera to the rounded input texture.
+    // By default the camera has the aspect ratio of the final picture.
+    bool drawn_aspect = false;
 };
 
 // One picture of a view that may move, as a window or a video shows it.

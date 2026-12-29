@@ -1719,13 +1719,15 @@ func _show(view: Dictionary) -> void:
 func _paint(delta: float, jitter: Vector2) -> void:
 	var at := camera.get_camera_transform()
 	var ortho := camera.projection==Camera3D.PROJECTION_ORTHOGONAL
-	var aspect := float(_size.x)/_size.y
+	# The game specifies the field of view on its own viewport. Godot
+	# builds the paint camera's frustum on the actual integer texture.
+	var aspect := float(drawn.x)/drawn.y
 	var wide := camera.keep_aspect==Camera3D.KEEP_WIDTH
 	# Half the height at a distance of 1, or of all of it.
 	var half := camera.size*.5 if ortho else tan(deg_to_rad(camera.fov*.5))
 	if wide:
-		half /= aspect
-	var pixel := Vector2(half*aspect*2/drawn.x,half*2/drawn.y)
+		half /= float(_size.x)/_size.y
+	var pixel := Vector2.ONE*(half*2/drawn.y)
 	_eye.global_transform = at
 	if ortho:
 		_eye.set_orthogonal(half*2,camera.near,camera.far)

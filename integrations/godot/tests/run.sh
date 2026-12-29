@@ -45,8 +45,10 @@ check_log .lab/discovery.log
 "$godot" --headless --path . --import >.lab/import.log 2>&1
 check_log .lab/import.log
 grep -q '^res://addons/aether/aether.gdextension$' .godot/extension_list.cfg
-for test in geometry lights shadows textures paint falloff reach parts decals ranges axes sets prepare mesh_edits carried panels; do
-    if ! "$repo/tools/heavy.sh" "$godot" --path . --screen 1 --single-window --resolution 960x600 \
+for test in geometry lights shadows textures paint falloff reach parts decals ranges axes sets prepare mesh_edits carried panels projection; do
+    size=960x600
+    if [ "$test" = projection ]; then size=1280x720; fi
+    if ! "$repo/tools/heavy.sh" "$godot" --path . --screen 1 --single-window --resolution "$size" \
         --disable-vsync --audio-driver Dummy --script "res://$test.gd" >".lab/$test.log" 2>&1; then
         cat ".lab/$test.log"
         exit 1

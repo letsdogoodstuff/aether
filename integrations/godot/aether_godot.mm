@@ -555,7 +555,8 @@ public:
             auto drawn = renderer->live({.scene = last, .camera = camera, .width = width, .height = height, .ev100 = std::log2(kNits / 1.2f), .seconds = std::clamp(v[15], 0.0f, 0.1f),
                                          .settings = settings, .cut = cut, .target = t[kPainted].texture.get(), .linear = true,
                                          .painted = PaintedSurfaces{.color = t[0].texture.get(), .depth = t[1].texture.get(), .normal = t[2].texture.get(), .motion = t[3].texture.get(),
-                                                                    .jitter = jitter, .jitter_before = cut ? jitter : jitter_before, .glow = kNits, .still = v[18] != 0}});
+                                                                    .jitter = jitter, .jitter_before = cut ? jitter : jitter_before, .glow = kNits, .still = v[18] != 0,
+                                                                    .drawn_aspect = true}});
             jitter_before = jitter;
             if (!drawn) return say(drawn.error(), "light");
             still_frames = drawn->still;
