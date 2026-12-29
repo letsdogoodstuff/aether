@@ -211,6 +211,9 @@ var radiance := true          # bounced light and reflections; false: direct and
 var using_radiance := false   # actual path for the current camera, updated at the frame boundary
 var measure_host := false    # opt in to host_times(); never reads back a texture or waits for timings
 var _spent := {}
+var native_palettes := true  # disable to compare with the packed pose() reference
+var _can_sample_skin := false
+var _skin_sample := 0
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -329,6 +332,7 @@ func begin(view_camera: Camera3D) -> bool:
 		problem = "Aether requires macOS, Metal, Godot 4.8 Forward+ and the matching library"
 		return false
 	_light = ClassDB.instantiate("AetherLight")
+	_can_sample_skin = _light.has_method(&"pose_skeleton")
 	if _light.lamp_stride()!=25:
 		problem = "The native library and script use different light layouts"
 		_light = null
@@ -403,6 +407,8 @@ func end() -> void:
 	_static_sets.clear()
 	_regroup.clear()
 	_rigs.clear()
+	_can_sample_skin = false
+	_skin_sample = 0
 	_native.clear()
 	_emitters.clear()
 	_lamps.clear()
@@ -1385,15 +1391,24 @@ func _send_geometry() -> void:
 	if not on:
 		return
 	var mark := Time.get_ticks_usec() if measure_host else 0
+	# A callback is a single snapshot even if animation is paused, the game
+	# renders twice in a tick, or several meshes share a registered skin.
+	_skin_sample += 1
+	var direct := native_palettes and _can_sample_skin
+	var sample := _skin_sample if _rigs.size()>1 else 0
 	for id: int in _rigs:
 		var known: Dictionary = _rigs[id]
 		var node := instance_from_id(id) as MeshInstance3D
 		if not node or not known.shown:
 			continue
 		var ref := node.get_skin_reference()
+		var rid := ref.get_skeleton() if ref else RID()
+		if direct:
+			if _light.pose_skeleton(known.slots,rid,sample):
+				_dirty = true
+			continue
 		var joints := PackedFloat32Array()
-		if ref:
-			var rid := ref.get_skeleton()
+		if rid.is_valid():
 			var count := RenderingServer.skeleton_get_bone_count(rid)
 			joints.resize(count*12)
 			for i in count:

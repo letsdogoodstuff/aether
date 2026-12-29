@@ -21,6 +21,13 @@
 #include "../../engine/render/src/view.h"  // share the renderer's sampling sequences
 
 #include <godot_cpp/classes/ref_counted.hpp>
+#if __has_include(<godot_cpp/classes/rendering_server.hpp>)
+// A minimal godot-cpp built with the older profile still supports pose().
+#define AETHER_GODOT_SKELETON
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/variant/rid.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+#endif
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -98,6 +105,13 @@ class AetherLight : public godot::RefCounted {
     };
     std::map<std::int32_t, Rig> rigs;
     std::uint64_t next_pose = 0;
+#ifdef AETHER_GODOT_SKELETON
+    // Several pieces of clothing may share one registered skin. Only reuse
+    // its transforms within one pre-draw callback, never between animations.
+    struct Sample { std::int32_t row; std::uint64_t pose; };
+    std::unordered_map<std::int64_t, Sample> samples;
+    std::int64_t sample_number = 0;
+#endif
     struct Batch {
         godot::PackedFloat32Array buffer;
         std::size_t count, stride;
@@ -177,6 +191,9 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("remove_picture", "id"), &AetherLight::remove_picture);
         godot::ClassDB::bind_method(D_METHOD("add_mesh", "positions", "normals", "indices", "uvs", "colors", "bones", "weights"), &AetherLight::add_mesh);
         godot::ClassDB::bind_method(D_METHOD("pose", "rows", "transforms"), &AetherLight::pose);
+#ifdef AETHER_GODOT_SKELETON
+        godot::ClassDB::bind_method(D_METHOD("pose_skeleton", "rows", "skeleton", "sample"), &AetherLight::pose_skeleton, DEFVAL(0));
+#endif
         godot::ClassDB::bind_method(D_METHOD("batch", "row", "buffer", "count", "stride", "tint"), &AetherLight::batch);
         godot::ClassDB::bind_method(D_METHOD("remove_mesh", "id"), &AetherLight::remove_mesh);
         godot::ClassDB::bind_method(D_METHOD("group_surfaces", "rows", "ids"), &AetherLight::group_surfaces);
@@ -254,6 +271,9 @@ public:
             if (renderer) (void)renderer->finish_live();
             (void)device->wait_idle();
             running.clear(); last.reset(); built = std::make_shared<RenderScene>(); meshes.clear(); pieces.clear(); joined.clear(); pictures.clear(); rigs.clear(); batches.clear();
+#ifdef AETHER_GODOT_SKELETON
+            samples.clear(); sample_number = 0;
+#endif
             gpu_ms.clear(); last_lamps.clear();
             renderer.reset();
             for (auto& set : sets) for (Shared& s : set) { s.native = nil; s.texture.reset(); }
@@ -402,22 +422,72 @@ public:
         for (std::int64_t i = 0; i < rows.size(); ++i)
             pieces[rows[i]] = {mesh, static_cast<std::uint32_t>(i), static_cast<std::uint64_t>(rows[0]) + 1, stored.axes};
     }
+private:
     // One palette per MeshInstance3D, even when several people wear the same mesh.
-    // An empty palette retires the registration before the view recycles a row.
-    bool pose(const godot::PackedInt32Array& rows, const godot::PackedFloat32Array& transforms) {
-        if (rows.is_empty() || rows[0] < 0 || transforms.size() % 12 != 0) return false;
-        if (transforms.is_empty()) return rigs.erase(rows[0]) != 0;
+    // Both input paths use exactly the same row, joint and pose revision checks.
+    template<class Read>
+    bool set_pose(const godot::PackedInt32Array& rows, std::size_t count, Read read) {
         auto& rig = rigs[rows[0]];
-        bool moved = rig.rows != rows || rig.joints.size() != static_cast<std::size_t>(transforms.size() / 12);
-        rig.joints.resize(static_cast<std::size_t>(transforms.size() / 12));
-        for (std::size_t i = 0; i < rig.joints.size(); ++i) {
-            const Mat4 joint = matrix(transforms.ptr() + 12 * i, false);
+        bool moved = rig.rows != rows || rig.joints.size() != count;
+        rig.joints.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const Mat4 joint = read(i);
             moved |= joint != rig.joints[i];
             rig.joints[i] = joint;
         }
         if (moved) { rig.rows = rows; rig.pose = ++next_pose; }
         return moved;
     }
+public:
+    // An empty palette retires the registration before the view recycles a row.
+    bool pose(const godot::PackedInt32Array& rows, const godot::PackedFloat32Array& transforms) {
+        if (rows.is_empty() || rows[0] < 0 || transforms.size() % 12 != 0) return false;
+        if (transforms.is_empty()) return rigs.erase(rows[0]) != 0;
+        return set_pose(rows, static_cast<std::size_t>(transforms.size() / 12),
+                        [p = transforms.ptr()](std::size_t i) { return matrix(p + 12 * i, false); });
+    }
+#ifdef AETHER_GODOT_SKELETON
+    // Read the renderer's final bind-order palette, including late modifiers.
+    // Skeleton3D's local bone transforms do not contain the skin's bind mapping.
+    bool pose_skeleton(const godot::PackedInt32Array& rows, const godot::RID& skeleton, std::int64_t sample) {
+        if (rows.is_empty() || rows[0] < 0) return false;
+        if (!skeleton.is_valid()) return rigs.erase(rows[0]) != 0;
+        const auto id = skeleton.get_id();
+        if (sample != sample_number) {
+            samples.clear();
+            sample_number = sample;
+        }
+        // No pointers survive a call. A removed or recycled slot cannot supply
+        // a stale pose even if an application changes it during a batch.
+        if (sample) {
+            const auto cached = samples.find(id);
+            if (cached != samples.end()) {
+                const auto source = rigs.find(cached->second.row);
+                if (source != rigs.end() && source->second.pose == cached->second.pose) {
+                    const auto& joints = source->second.joints;
+                    return set_pose(rows, joints.size(), [&](std::size_t i) { return joints[i]; });
+                }
+            }
+        }
+        auto* server = godot::RenderingServer::get_singleton();
+        const auto count = server->skeleton_get_bone_count(skeleton);
+        if (count <= 0) return rigs.erase(rows[0]) != 0;
+        const bool moved = set_pose(rows, static_cast<std::size_t>(count), [&](std::size_t i) {
+            const auto t = server->skeleton_bone_get_transform(skeleton, static_cast<std::int32_t>(i));
+            Mat4 joint{};
+            for (int c = 0; c < 4; ++c) {
+                const auto v = c < 3 ? t.basis.get_column(c) : t.origin;
+                joint.m[c * 4] = static_cast<float>(v.x);
+                joint.m[c * 4 + 1] = static_cast<float>(v.y);
+                joint.m[c * 4 + 2] = static_cast<float>(v.z);
+                joint.m[c * 4 + 3] = c == 3 ? 1.f : 0.f;
+            }
+            return joint;
+        });
+        if (sample) samples[id] = {rows[0], rigs.at(rows[0]).pose};
+        return moved;
+    }
+#endif
     // One buffer shared by every surface of a MultiMesh. A negative count releases a row.
     void batch(std::int64_t row, const godot::PackedFloat32Array& buffer, int count, int stride, bool tint) {
         if (count < 0 || (stride != 12 && stride != 16 && stride != 20)) { batches.erase(row); return; }
