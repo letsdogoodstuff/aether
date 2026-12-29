@@ -13,6 +13,10 @@ const SURFACE := 12        # matches AetherLight::place_painted
 const EVERYTHING := 0xFFFFF
 const HOST := EVERYTHING & ~(LIT | LAMPS | OVER | EMIT)
 const INSTANCE := 16
+const DETAIL_TEXTURES := true
+# A real bounded response has a green (upper) limit of at least one.
+# Godot's named transparent colour is white with zero alpha.
+const NO_DETAIL_RESPONSE := Color(0,0,0,0)
 const COPY := """#version 450
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D color;
@@ -228,7 +232,7 @@ var emission_spill := 1.0:   # ray-hit brightness only, including reflection of 
 var scale := 1.0              # how much of the picture's width and height is drawn
 var shaders := ""             # the folder with Aether's compiled shaders
 var emits := Callable()       # optional: can this ShaderMaterial ever emit? Used to limit the dark pass.
-var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","turn","cutoff","vertex_colors","roughness","metallic","glow","glow_vertex_colors","glow_lights","casts","skip"}
+var look := Callable()        # look.call(node, surface, material) -> {} or {"colors","indices","color","texture","texture_mean","texture_strength","texture_range","texture_saturation","texture_revision","turn","cutoff","vertex_colors","roughness","metallic","glow","glow_vertex_colors","glow_lights","casts","skip"}
 var overlays: Array[Material] = []  # passes on top of painted materials that are markers, see twin()
 
 # For Tap, on the thread that draws.
@@ -292,6 +296,7 @@ var _surfaces := PackedFloat32Array()
 var _surface_ids := {}
 var _surface_keys := {}
 var _surface_rows := {}
+var _texture_gain := {}      # dynamic surface slot -> multiplier for normalized albedo
 var _free_surfaces: Array[int] = []
 var _places := PackedFloat32Array()
 var _dirty := false
@@ -430,6 +435,7 @@ func end() -> void:
 	_picture_rows.clear()
 	_surface_ids.clear()
 	_surface_rows.clear()
+	_texture_gain.clear()
 	_surface_keys.clear()
 	_free_surfaces.clear()
 	_surfaces.clear()
@@ -1141,8 +1147,48 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 	_uses[key] = _uses.get(key,0)+1
 	# These choices stay on the surface when update_surface switches the light.
 	var flags := (1 if given.get("glow_vertex_colors",false) else 0) | (0 if given.get("glow_lights",true) else 2)
+	# Texture scans are often multiplied over vertex paint after dividing by
+	# their mean. Fold mix(1, sample / mean, strength) into the existing
+	# linear image upload. Ray hits keep the same single filtered lookup.
+	var gain := Color.WHITE
+	var tint := Color.BLACK
+	var response := NO_DETAIL_RESPONSE
+	if texture and (given.has("texture_mean") or given.has("texture_strength") or given.has("texture_range")):
+		var mean: Color = given.get("texture_mean",Color.WHITE)
+		var amount: float = given.get("texture_strength",1.)
+		amount = clampf(amount,0.,1.) if is_finite(amount) else 1.
+		if given.has("texture_range") and not _light.has_method("add_detail_picture"):
+			# Keep neutral paint (and cutout coverage) with an older library.
+			# Falling back to an unbounded gain would blow out dark scans.
+			amount = 0.
+		if amount==0. and cutoff<0.:
+			texture = null
+		elif given.has("texture_range") and _light.has_method("add_detail_picture"):
+			# Limit specular flecks from a dark scan before making the mip
+			# chain. Retain one pigment multiplier, no extra ray samples.
+			var limits: Vector2 = given.texture_range
+			var sat: float = given.get("texture_saturation",1.)
+			response = Color(clampf(limits.x,0.,1.) if is_finite(limits.x) else 0.,
+				clampf(limits.y,1.,16.) if is_finite(limits.y) else 1.,
+				clampf(sat,0.,1.) if is_finite(sat) else 1.,amount)
+			tint = mean
+			for channel in 3:
+				tint[channel] = clampf(mean[channel],.003,1.) if is_finite(mean[channel]) else 1.
+				gain[channel] = lerpf(1.,response.g,response.a)
+			tint.a = 1.
+		else:
+			for channel in 3:
+				var neutral: float = clampf(mean[channel],.003,1.) if is_finite(mean[channel]) else 1.
+				gain[channel] = 1.-amount + amount/neutral
+				tint[channel] = neutral*(1.-amount)/maxf(amount,.000001)
+	var revision: int = given.get("texture_revision",0)
+	var image_id := _picture(texture,cutoff,tint,response,revision)
+	if image_id:
+		color *= gain
+	else:
+		gain = Color.WHITE
 	var values := PackedFloat32Array([color.r,color.g,color.b,metallic,clampf(roughness,.02,1),glow.r,glow.g,glow.b,
-		_picture(texture,cutoff),_picture(glow_texture,-1.,offset),cutoff,flags])
+		image_id,_picture(glow_texture,-1.,offset,NO_DETAIL_RESPONSE,revision),cutoff,flags])
 	var name_of: Variant = material if given.get("dynamic",false) and material else hash(values)
 	if not _surface_ids.has(name_of):
 		@warning_ignore("integer_division")
@@ -1156,8 +1202,23 @@ func _row(node: GeometryInstance3D, mesh: Mesh, surface: int, material: Material
 		_surface_ids[name_of] = slot
 		_surface_keys[slot] = name_of
 		_surface_rows[slot] = 0
-		for id in [int(values[8]),int(values[9])]:
-			if id: _picture_rows[id] = _picture_rows.get(id,0)+1
+		_retain_images(values)
+		if gain!=Color.WHITE and name_of is Material:_texture_gain[slot] = gain
+	elif name_of is Material:
+		# Refreshing two users of the same dynamic material may never drop
+		# its reference count to zero. Rebind the existing slot for both.
+		var slot: int = _surface_ids[name_of]
+		var n := slot*SURFACE
+		if (_surfaces[n+8]!=values[8] or _surfaces[n+9]!=values[9] or _surfaces[n+10]!=values[10]
+				or _surfaces[n+11]!=values[11] or _texture_gain.get(slot,Color.WHITE)!=gain):
+			# A map can move between the colour and glow channels.
+			# Hold the new pair before releasing either old image.
+			_retain_images(values)
+			_release_images(slot)
+			if gain!=Color.WHITE:_texture_gain[slot] = gain
+			else:_texture_gain.erase(slot)
+			for i in SURFACE:_surfaces[n+i] = values[i]
+			_dirty = true
 	_surface_rows[_surface_ids[name_of]] += 1
 	var row: int
 	if _pool.is_empty():
@@ -1184,7 +1245,19 @@ func _release_surface(slot: int) -> void:
 	_surface_rows.erase(slot)
 	_surface_ids.erase(_surface_keys[slot])
 	_surface_keys.erase(slot)
+	_texture_gain.erase(slot)
 	_free_surfaces.append(slot)
+	_release_images(slot)
+	for i in SURFACE:
+		_surfaces[slot*SURFACE+i] = 0.
+
+
+func _retain_images(values: PackedFloat32Array) -> void:
+	for id in [int(values[8]),int(values[9])]:
+		if id: _picture_rows[id] = _picture_rows.get(id,0)+1
+
+
+func _release_images(slot: int) -> void:
 	for i in [8,9]:
 		var id := int(_surfaces[slot*SURFACE+i])
 		if id==0: continue
@@ -1194,8 +1267,6 @@ func _release_surface(slot: int) -> void:
 			_pictures.erase(_picture_keys[id])
 			_picture_keys.erase(id)
 			_picture_rows.erase(id)
-	for i in SURFACE:
-		_surfaces[slot*SURFACE+i] = 0.
 
 
 # Surfaces marked dynamic by look() can follow changes to the game's lighting
@@ -1203,8 +1274,10 @@ func _release_surface(slot: int) -> void:
 func update_surface(material: Material, values: Dictionary) -> void:
 	if not _surface_ids.has(material):
 		return
-	var n: int = _surface_ids[material]*SURFACE
+	var slot: int = _surface_ids[material]
+	var n := slot*SURFACE
 	var color: Color = values.get("color",Color(_surfaces[n],_surfaces[n+1],_surfaces[n+2]))
+	if values.has("color") and _texture_gain.has(slot):color *= _texture_gain[slot]
 	var glow: Color = values.get("glow",Color(_surfaces[n+5],_surfaces[n+6],_surfaces[n+7]))
 	var data := PackedFloat32Array([color.r,color.g,color.b,values.get("metallic",_surfaces[n+3]),
 		clampf(values.get("roughness",_surfaces[n+4]),.02,1),glow.r,glow.g,glow.b])
@@ -1220,10 +1293,10 @@ func _clear(material: Material) -> bool:
 	return material is ShaderMaterial and material.shader and "#define TRANSLUCENT" in material.shader.code
 
 
-func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK) -> int:
+func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK, response:=NO_DETAIL_RESPONSE, revision:=0) -> int:
 	if not texture:
 		return 0
-	var key := "%d %.5f %s" % [texture.get_instance_id(),cutoff,offset]
+	var key := [texture.get_instance_id(),cutoff,offset,response,revision]
 	if not _pictures.has(key):
 		var image := texture.get_image()
 		if not image or image.is_empty():
@@ -1233,7 +1306,11 @@ func _picture(texture: Texture2D, cutoff: float, offset:=Color.BLACK) -> int:
 			return 0
 		image.clear_mipmaps()
 		image.convert(Image.FORMAT_RGBA8)
-		var id: int = _light.add_picture(image.get_data(),image.get_width(),image.get_height(),cutoff,offset)
+		var id: int
+		if response.g>=1.:
+			id = _light.add_detail_picture(image.get_data(),image.get_width(),image.get_height(),cutoff,offset,response)
+		else:
+			id = _light.add_picture(image.get_data(),image.get_width(),image.get_height(),cutoff,offset)
 		if not id:
 			return 0
 		_pictures[key] = id

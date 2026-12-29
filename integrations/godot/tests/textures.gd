@@ -69,15 +69,98 @@ func test():
 	var added := await photo("added")
 	check(sample(added,left).g>red.g+.1 and sample(added,right).g>blue.g+.1,"add color to a textured emitter")
 	check(sample(added,left).r>sample(added,left).b+.13,"additive emitter retains red paint")
-	# Cutout registration, sharing and retirement, without a scene reload.
-	stand.queue_free()
-	await frames(4)
-	check(view._pictures.is_empty(),"retire the unreferenced light texture")
-	ground.material_override = material(Color("bcbcbc"))
+	# Compare the mirror image of a material with baked pigment against a
+	# neutralized scan over paint, including a later live change of grade.
 	scene.add_child(sun)
 	sun.look_at_from_position(Vector3(0,5,5),Vector3.ZERO)
 	sun.shadow_enabled = true
 	sun.light_energy = 1.5
+	var scan := Image.create_empty(64,32,false,Image.FORMAT_RGBA8)
+	scan.fill(Color(.04,.04,.04).linear_to_srgb())
+	scan.fill_rect(Rect2i(32,0,32,32),Color(.46,.46,.46).linear_to_srgb())
+	var detail := ImageTexture.create_from_image(scan)
+	var layer := material(Color.WHITE)
+	# .4 * mix(1, scan / .25, .6) yields .1984 and .6016.
+	scan.fill(Color(.1984,.1984,.1984).linear_to_srgb())
+	scan.fill_rect(Rect2i(32,0,32,32),Color(.6016,.6016,.6016).linear_to_srgb())
+	layer.albedo_texture = ImageTexture.create_from_image(scan)
+	stand.material_override = layer
+	view.refresh(stand)
+	view.jump()
+	var baked := await photo("baked")
+	var grade := Color(.4,.4,.4)
+	var coat := {"texture":detail,"texture_mean":Color(.25,.25,.25),"texture_strength":.6,"color":grade,"dynamic":true}
+	view.look = func(_item,_index,m):
+		if m!=layer:return {}
+		return coat
+	view.refresh(stand)
+	view.jump()
+	var mix_image := await photo("detail")
+	var baseline := sample(baked,right).get_luminance()
+	var reflected := sample(mix_image,right).get_luminance()
+	var low := sample(mix_image,left).get_luminance()
+	print("Neutral scan, dark ",low," light ",reflected," baked ",baseline)
+	check(reflected>low+.022,"visible detail in reflection")
+	check(absf(reflected-baseline)<.03 and absf(low-sample(baked,left).get_luminance())<.03,"normalized detail matches baked paint")
+	var slot: int = view._surface_ids.get(layer,-1)
+	check(slot>=0 and view._texture_gain.size()==1,"dynamic detail tracked once")
+	if slot>=0:
+		view.update_surface(layer,{"color":grade*.5})
+		view.update_surface(layer,{"roughness":.7})
+		check(is_equal_approx(view._surfaces[slot*view.SURFACE],.56),"gain applied once to the live color")
+		# Refresh two users in succession. The second keeps the slot alive
+		# while the first is re-attached. The old scan must still retire.
+		var beside := body(panel,Vector3(4.,1.25,0),scene)
+		beside.material_override = layer
+		await frames(4)
+		check(view._surface_rows.get(slot)==2 and view._pictures.size()==1,"two users share the detail scan")
+		var previous := int(view._surfaces[slot*view.SURFACE+8])
+		coat.texture_strength=1.
+		view.refresh(stand)
+		view.refresh(beside)
+		await frames(4)
+		var id := int(view._surfaces[slot*view.SURFACE+8])
+		check(id>0 and id!=previous and view._pictures.size()==1 and not view._picture_keys.has(previous),"refresh replaces shared scan")
+		check(view._texture_gain.get(slot)==Color(4.,4.,4.) and view._picture_rows.get(id)==1,"one normalized grade for both users")
+		coat.texture_mean=Color(.5,.5,.5)
+		view.refresh(stand)
+		await frames(4)
+		check(view._texture_gain.get(slot)==Color(2.,2.,2.) and view._picture_rows.get(id)==1,"mean changes without another upload")
+		coat.texture_strength=0.
+		coat.glow_texture=detail
+		view.refresh(beside)
+		await frames(4)
+		check(view._surfaces[slot*view.SURFACE+8]==0 and view._surfaces[slot*view.SURFACE+9]==id and not view._texture_gain.has(slot),"map survives transfer to emission")
+		# Clamping a dark scan to [.3, 1.7] at .72 gives the original
+		# .1984 / .6016 swatches. Keep coverage independent of pigment.
+		coat.erase("glow_texture")
+		coat.texture_strength=.72
+		coat.texture_mean=Color(.25,.25,.25)
+		coat.texture_range=Vector2(.3,1.7)
+		coat.texture_saturation=0.
+		view.refresh(stand)
+		view.jump()
+		var limited := await photo("limited")
+		check(is_equal_approx(view._texture_gain.get(slot,Color.WHITE).r,1.504),"bounded multiplier")
+		check(absf(sample(limited,right).get_luminance()-baseline)<.03 and absf(sample(limited,left).get_luminance()-low)<.03,"clamped scan matches baked paint")
+		var last_id := int(view._surfaces[slot*view.SURFACE+8])
+		scan.fill(Color.RED)
+		scan.fill_rect(Rect2i(32,0,32,32),Color.CYAN)
+		detail.update(scan)
+		coat.texture_revision=1
+		view.refresh(stand)
+		view.jump()
+		var grey := await photo("grey")
+		var muted := sample(grey,right)
+		check(maxf(absf(muted.r-muted.b),absf(muted.r-muted.g))<.04,"remove pigment before filtering")
+		check(not view._picture_keys.has(last_id) and view._pictures.size()==1,"in-place update retires the old revision")
+		beside.queue_free()
+	view.look = Callable()
+	stand.queue_free()
+	await frames(4)
+	check(view._pictures.is_empty() and view._picture_keys.is_empty() and view._picture_rows.is_empty() and view._texture_gain.is_empty(),"retire the last image and its grade")
+	# Cutout registration, sharing and retirement, without a scene reload.
+	ground.material_override = material(Color("bcbcbc"))
 	var card := PlaneMesh.new()
 	card.size = Vector2(4,1.2)
 	var cut := material(Color.WHITE)

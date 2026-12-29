@@ -55,6 +55,45 @@ constexpr float kNits = 1000;  // for a radiance of 1 in Godot; the exposure tak
 Vec3 vec(const float* v) { return {v[0], v[1], v[2]}; }
 Vec3 times(Vec3 v, float by) { return {v.x * by, v.y * by, v.z * by}; }
 Vec3 unit(Vec3 v) { const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); return l > 0 ? times(v, 1 / l) : v; }
+// Store a bounded detail map in a regular sRGB texture. Divide by the same
+// maximum that the host multiplies into the paint. The table is linear-light
+// and preserves the source alpha for cutouts. Mips see the final pigment.
+void encode_detail(assets::Mip& image, godot::Color neutral, godot::Color response) {
+    const auto safe = [](float v, float low, float high, float fallback) {
+        return std::isfinite(v) ? std::clamp(v, low, high) : fallback;
+    };
+    const float low = safe(response.r, 0, 1, 0), high = safe(response.g, 1, 16, 1);
+    const float saturation = safe(response.b, 0, 1, 1), strength = safe(response.a, 0, 1, 1);
+    const float peak = std::lerp(1.f, high, strength);
+    std::array<std::array<float, 256>, 3> normalized;
+    for (std::size_t c = 0; c < 3; ++c) {
+        const float mean = safe(neutral[static_cast<int>(c)], .003f, 1, 1);
+        for (std::size_t i = 0; i < 256; ++i) {
+            const float u = static_cast<float>(i) / 255;
+            const float linear = u <= .04045f ? u / 12.92f : std::pow((u + .055f) / 1.055f, 2.4f);
+            normalized[c][i] = std::clamp(linear / mean, low, high);
+        }
+    }
+    // Avoid three pow() calls per pixel of a large scan.
+    static const auto srgb = [] {
+        std::array<std::uint8_t, 16385> table;
+        for (std::size_t i = 0; i < table.size(); ++i) {
+            const float u = static_cast<float>(i) / 16384;
+            const float encoded = u <= .0031308f ? 12.92f * u : 1.055f * std::pow(u, 1 / 2.4f) - .055f;
+            table[i] = static_cast<std::uint8_t>(std::lround(encoded * 255));
+        }
+        return table;
+    }();
+    for (std::size_t i = 0; i < image.bytes.size(); i += 4) {
+        const float rgb[] = {normalized[0][image.bytes[i]], normalized[1][image.bytes[i + 1]], normalized[2][image.bytes[i + 2]]};
+        const float grey = rgb[0] * .299f + rgb[1] * .587f + rgb[2] * .114f;
+        for (std::size_t c = 0; c < 3; ++c) {
+            const float rel = std::lerp(1.f, std::lerp(grey, rgb[c], saturation), strength) / peak;
+            image.bytes[i + c] = srgb[static_cast<std::size_t>(std::clamp(rel, 0.f, 1.f) * 16384 + .5f)];
+        }
+    }
+}
+
 // Merge duplicates and keep the strongest four weights for Aether's GPU skinning.
 SkinVertex influences(const std::int32_t* indices, const float* weights, std::size_t count) {
     std::array<std::uint16_t, 8> bone{};
@@ -203,6 +242,7 @@ protected:
         godot::ClassDB::bind_method(D_METHOD("drawn"), &AetherLight::drawn);
         godot::ClassDB::bind_method(D_METHOD("texture", "set", "index"), &AetherLight::texture);
         godot::ClassDB::bind_method(D_METHOD("add_picture", "rgba", "width", "height", "cutoff", "add"), &AetherLight::add_picture);
+        godot::ClassDB::bind_method(D_METHOD("add_detail_picture", "rgba", "width", "height", "cutoff", "neutral", "response"), &AetherLight::add_detail_picture);
         godot::ClassDB::bind_method(D_METHOD("remove_picture", "id"), &AetherLight::remove_picture);
         godot::ClassDB::bind_method(D_METHOD("add_mesh", "positions", "normals", "indices", "uvs", "colors", "bones", "weights"), &AetherLight::add_mesh);
         godot::ClassDB::bind_method(D_METHOD("pose", "rows", "transforms"), &AetherLight::pose);
@@ -310,6 +350,12 @@ public:
     // interpolated UVs, filtered color, emission and coverage, even on a
     // single large quad. The uploaded mip chain is shared by every instance.
     int add_picture(const godot::PackedByteArray& rgba, int w, int h, double cutoff, godot::Color add) {
+        return store_picture(rgba, w, h, cutoff, add, std::nullopt);
+    }
+    int add_detail_picture(const godot::PackedByteArray& rgba, int w, int h, double cutoff, godot::Color neutral, godot::Color response) {
+        return store_picture(rgba, w, h, cutoff, neutral, response);
+    }
+    int store_picture(const godot::PackedByteArray& rgba, int w, int h, double cutoff, godot::Color add, std::optional<godot::Color> response) {
         if (w < 1 || h < 1 || w > 16384 || h > 16384 || rgba.size() != std::int64_t{4} * w * h) return 0;
         auto model = std::make_shared<assets::Model>();
         auto& texture = model->textures.emplace_back();
@@ -324,7 +370,9 @@ public:
         // The standard material can add a constant color to an emission map.
         // The renderer multiplies, so fold the offset into one linear-light
         // lookup per source channel and move the peak back into the multiplier.
-        if (add.r > 0 || add.g > 0 || add.b > 0) {
+        if (response) {
+            encode_detail(top, add, *response);
+        } else if (add.r > 0 || add.g > 0 || add.b > 0) {
             std::uint8_t table[3][256];
             for (int c = 0; c < 3; ++c) {
                 const float bias = c == 0 ? add.r : c == 1 ? add.g : add.b;
