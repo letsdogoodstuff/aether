@@ -329,6 +329,7 @@ struct Renderer::Impl {
 
     // ---- the current scene
     std::shared_ptr<const RenderScene> scene;
+    bool raster_scene = true;  // part of the scene cache key: instances and materials were made for raster draws
     Buffers instance_buffer, material_buffer, light_buffer;
     Buffers ground_buffer;           // the layers of ground of the materials
     rhi::Owned<rhi::TextureHandle> ground_noise;  // made with the first picture that shows ground
@@ -938,19 +939,19 @@ struct Renderer::Impl {
         return {};
     }
 
-    // The meshes that the scene shows, all of them, and then some more of those on their way.
-    Result<void> prepare_geometry(CommandList& list, const RenderScene& s) {
+    // Everything that raster or skinning reads now, and then some more of what is on its way.
+    using MeshList = std::span<const std::shared_ptr<const Mesh>>;
+    Result<void> prepare_geometry(CommandList& list, MeshList now, MeshList coming) {
         const auto to_send = [&](const std::shared_ptr<const Mesh>& m) {
             const auto at = meshes.find(m->id());
             return at == meshes.end() || !at->second.complete();
         };
-        if (std::ranges::none_of(s.meshes, to_send) && std::ranges::none_of(ahead, to_send)) return {};
+        if (std::ranges::none_of(now, to_send) && std::ranges::none_of(coming, to_send)) return {};
         const auto pass = list.pass("geometry upload");
         std::unordered_map<std::uint64_t, const Mesh*> wanted;
         std::uint64_t new_vertices = 0, new_indices = 0;
-        const std::vector<std::shared_ptr<const Mesh>>& coming = ahead;
-        for (const auto* from : {&s.meshes, &coming})
-            for (const auto& mesh : *from)
+        for (const auto from : {now, coming})
+            for (const auto& mesh : from)
                 if (wanted.emplace(mesh->id(), mesh.get()).second && !meshes.contains(mesh->id())) new_vertices += mesh->data().positions.size(), new_indices += mesh->data().indices.size();
         if (vertices_used + new_vertices > vertex_capacity || indices_used + new_indices > index_capacity ||
             vertex_capacity + vertex_capacity / 8 < reserved_vertices || index_capacity + index_capacity / 8 < reserved_indices)
@@ -988,12 +989,12 @@ struct Renderer::Impl {
             }
             return p;
         };
-        for (const auto& mesh : s.meshes) {
+        for (const auto& mesh : now) {
             std::size_t all = std::numeric_limits<std::size_t>::max();
             send(list, placed(mesh), all);
         }
         std::size_t budget = kAheadBytesPerPicture;
-        for (const auto& mesh : ahead) send(list, placed(mesh), budget);
+        for (const auto& mesh : coming) send(list, placed(mesh), budget);
         if (color_words.size() > color_capacity) {
             color_capacity = std::max<std::uint64_t>(color_words.size() + color_words.size() / 2, 16);
             AETHER_TRY(b, device.create_buffer({.size = color_capacity * 4, .category = MemoryCategory::geometry, .label = "vertex colours"}));
@@ -1020,7 +1021,8 @@ struct Renderer::Impl {
             if (lights.size() == kMaxLights) break;
             lights.push_back({.position = four(l.position, l.range), .direction = four(l.direction, l.radius), .color = four(l.color * l.intensity),
                               .right = four(l.right * l.half_width, l.cos_outer), .up = four(l.up * l.half_height, 1 / (l.cos_inner - l.cos_outer)),
-                              .type = static_cast<std::uint32_t>(l.type), .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u, .shadow = planned.first_view[lights.size()]});
+                              .type = static_cast<std::uint32_t>(l.type), .casts_shadows = l.cast_shadows ? 1u : 0u, .two_sided = l.two_sided ? 1u : 0u,
+                              .shadow = planned.first_view.empty() ? ~0u : planned.first_view[lights.size()]});
             const auto it = l.pattern ? bound.find({l.pattern.model, l.pattern.index}) : bound.end();
             if (it != bound.end()) {
                 gpu::Light& g = lights.back();
@@ -1043,21 +1045,9 @@ struct Renderer::Impl {
         return {};
     }
 
-    Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, Since since) {
-        const bool same = scene == next;
-        if (same && moved_since == since && (since != Since::last_picture || at_rest)) return {};
-        const RenderScene& s = *next;
-        blocks::MeshVertices vertices;
-        if (!s.figures.empty()) {
-            AETHER_TRY(there, describe_vertices());
-            vertices = there;
-        }
-        const RenderScene& last = since == Since::last_picture && live.scene ? *live.scene : s;
-        AETHER_CHECK(posed->prepare(list, s, since == Since::extraction ? nullptr : &last, {.positions = vertices.positions, .attributes = vertices.attributes, .first_vertex = [this](std::uint64_t mesh) { return meshes.at(mesh).base_vertex; }}));
+    Result<void> prepare_instances(const RenderScene& s, Since since) {
         std::vector<gpu::Instance> instances;
         instances.reserve(s.instances.size());
-        at_rest = !posed->moving();
-        moved_since = since;
         for (const RenderInstance& i : s.instances) {
             const auto shown = since == Since::last_picture ? live.shown.find(i.entity) : live.shown.end();
             const Mat4 &t = i.transform, &p = since == Since::extraction ? i.previous_transform : shown != live.shown.end() ? shown->second : t;
@@ -1068,14 +1058,47 @@ struct Renderer::Impl {
         }
         AETHER_TRY(a, make_buffer("instances", bytes_of(instances)));
         instance_buffer = std::move(a);
+        return {};
+    }
+
+    Result<void> prepare_scene(CommandList& list, const std::shared_ptr<const RenderScene>& next, Since since, bool raster) {
+        const bool same = scene == next && raster_scene == raster;
+        const RenderScene& s = *next;
+        // A lamp's pattern can arrive after the scene, independently of any raster materials.
+        if (same && !raster && look_changed && std::ranges::any_of(s.lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); }))
+            AETHER_CHECK(upload_lights(s, shadows));
+        if (same && moved_since == since && (since != Since::last_picture || at_rest)) return {};
+        blocks::MeshVertices vertices;
+        if (!s.figures.empty() && !meshes.empty()) {
+            AETHER_TRY(there, describe_vertices());
+            vertices = there;
+        }
+        const RenderScene& last = since == Since::last_picture && live.scene ? *live.scene : s;
+        AETHER_CHECK(posed->prepare(list, s, since == Since::extraction ? nullptr : &last, {.positions = vertices.positions, .attributes = vertices.attributes, .first_vertex = [this](std::uint64_t mesh) { return meshes.at(mesh).base_vertex; }}));
+        at_rest = !posed->moving();
+        moved_since = since;
+        if (raster) AETHER_CHECK(prepare_instances(s, since));
         if (same) return {};
-        LocalShadows planned = local_shadows(s, static_cast<std::uint32_t>(std::min<std::size_t>(s.lights.size(), kMaxLights)));
+        LocalShadows planned;
+        if (raster) planned = local_shadows(s, static_cast<std::uint32_t>(std::min<std::size_t>(s.lights.size(), kMaxLights)));
         AETHER_CHECK(upload_lights(s, planned));
         scene = next;
+        raster_scene = raster;
+        shadows = std::move(planned);
+        local_ready = false;
+        sun_ready.clear();
         kinds.clear();
         kinds_present = {};
         marks_present = false;
         panes.clear();
+        if (!raster) {
+            // The painted G-buffer carries no separate camera-only mask or layers for glass and unlit surfaces.
+            instance_buffer = {};
+            material_buffer = {};
+            ground_buffer = {};
+            described = nullptr;
+            return {};
+        }
         for (const RenderInstance& i : s.instances) {
             kinds_present[kinds.emplace_back(kind_of(i))] = true;
             marks_present = marks_present || !i.light_visible;
@@ -1083,9 +1106,6 @@ struct Renderer::Impl {
         }
         falls.find(s);
         unlit->find(s);
-        shadows = std::move(planned);
-        local_ready = false;
-        sun_ready.clear();
         return {};
     }
 
@@ -1226,6 +1246,7 @@ struct Renderer::Impl {
         bool forget = false;  // radiance: nor has the light in the world
         bool relight = false;  // radiance: the world is the same, but its light starts over
         const PaintedSurfaces* painted = nullptr;  // instead of the scene's meshes, for the eye
+        bool raster_meshes() const { return !painted || shadows != Shadows::rays; }  // maps draw meshes even for a host
     };
 
     void drop_lamps() {
@@ -2587,15 +2608,25 @@ struct Renderer::Impl {
             if (clouds && sky.cover <= 0) clouds->forget(true);
             sky_picture = next->sky.kind == RenderSky::Kind::picture ? next->sky.picture : nullptr;
             AETHER_CHECK(prepare_sky(list, sky, way.place, is_live && !way.cut && !way.forget));
-            AETHER_CHECK(prepare_geometry(list, *next));
-            if (rays) {  // what the GPU has whole, so that its structure is made
+            const bool raster = way.raster_meshes();
+            if (raster) {
+                AETHER_CHECK(prepare_geometry(list, next->meshes, ahead));
+            } else if (!next->figures.empty() && scene != next) {
+                // Rays build from the scene's CPU meshes. Only skinning reads the shared vertex buffers.
+                // Include hidden parts too: a figure's joint jobs can still reference them.
+                std::vector<std::shared_ptr<const Mesh>> skin;
+                for (const RenderFigure& f : next->figures)
+                    for (const RenderFigure::Part& p : f.parts) skin.push_back(next->meshes[p.mesh]);
+                AETHER_CHECK(prepare_geometry(list, skin, {}));
+            }
+            if (rays) {  // ray uploads have their own staging budget; only wait for raster when both are needed
                 std::vector<std::shared_ptr<const Mesh>> whole_ones;
                 for (const auto& mesh : ahead)
-                    if (meshes.at(mesh->id()).complete()) whole_ones.push_back(mesh);
+                    if (!raster || meshes.at(mesh->id()).complete()) whole_ones.push_back(mesh);
                 rays->set_ahead(std::move(whole_ones));
             }
-            AETHER_CHECK(prepare_scene(list, next, way.moved));
-            AETHER_CHECK(prepare_materials());
+            AETHER_CHECK(prepare_scene(list, next, way.moved, raster));
+            if (raster) AETHER_CHECK(prepare_materials());
             if (!panes.empty()) AETHER_CHECK(need_glass(way));
             if (Specks::any_matt(*next) || !next->mists.empty()) AETHER_CHECK(need_around(way));
             if (how != Shadows::rays) AETHER_CHECK(prepare_shadows(list, how == Shadows::maps, camera, static_cast<float>(width) / static_cast<float>(height)));
@@ -2717,6 +2748,10 @@ struct Renderer::Impl {
         std::optional<float> night;            // see night_of; it changes within a second
         float stored_exposure = 1;
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
+        void remember(const RenderScene& s) {
+            shown.clear();
+            for (const RenderInstance& i : s.instances) shown.emplace(i.entity, i.transform);
+        }
         std::size_t meshes_named = 0;              // by its scene, before levels of detail were chosen
         std::deque<Pending> running;
         std::vector<std::shared_ptr<Readback>> pool, linear_pool;
@@ -2818,12 +2853,20 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     Staging staging{.on_time = request.seconds <= 1.25f / 60};
     const bool traces = way.shadows == Shadows::rays || way.radiant || way.sees_sky;
     staging.ready = [&](const Mesh& mesh) {
+        if (!way.raster_meshes()) return rays && rays->built(mesh);
         const auto at = meshes.find(mesh.id());
         return at != meshes.end() && at->second.complete() && (!rays || !traces || rays->built(mesh));
     };
     const std::shared_ptr<const RenderScene> chosen = levels.choose(request.scene, {&eye, 1}, request.settings.geometry_error_pixels, true, anew || !beginning.whole ? nullptr : &staging);
     ahead = std::move(staging.ahead);
-    reserve_geometry(*request.scene, request.settings.geometry_error_pixels);
+    if (way.raster_meshes()) {
+        reserve_geometry(*request.scene, request.settings.geometry_error_pixels);
+        // On returning from a host, recover previous transforms for motion even if the scene pointer is unchanged.
+        if (live.scene && live.shown.empty()) live.remember(*live.scene);
+    } else if (raster_scene) {
+        reserved_vertices = reserved_indices = reserved_for = 0;
+        level_room = {};
+    }
     arriving = staging.waiting;
     const RenderCamera& now = request.camera;
     const RenderCamera before = anew ? now : live.camera;
@@ -3027,10 +3070,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     live.latest = 1 - live.latest;
     live.stored_exposure = exposure;
     live.still = still ? live.still + 1 : 0;
-    if (live.scene != chosen) {
-        live.shown.clear();
-        for (const RenderInstance& i : chosen->instances) live.shown.emplace(i.entity, i.transform);
-    }
+    if (!way.raster_meshes()) live.shown.clear();  // motion already comes from the host
+    else if (live.scene != chosen) live.remember(*chosen);
     live.scene = chosen;
     live.meshes_named = request.scene->meshes.size();
     live.camera = now;
@@ -3125,7 +3166,7 @@ Result<RenderResult> Renderer::Impl::render(const RenderRequest& request) {
         const auto drawn_since = [&](Since since) -> Result<void> {
             way.moved = since;
             AETHER_TRY(list, device.begin_commands(QueueType::graphics, "motion"));
-            AETHER_CHECK(prepare_scene(list, chosen, since));
+            AETHER_CHECK(prepare_scene(list, chosen, since, true));
             if (since == Since::extraction) {
                 const gpu::Frame frame = frame_of(request.camera, 0, exposure_scale(request.ev100.value_or(12)), true);
                 AETHER_CHECK(record_frame(list, way, frame, visible, false));
