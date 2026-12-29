@@ -27,6 +27,13 @@ void basis(float3 n, out float3 t, out float3 b)
 
 // ---- Analytic lights
 
+// A polished surface seen in a reflection must honour the same host
+// highlight control as a surface in direct view.
+public float specular_strength(RtLight light)
+{
+    return painted_lamp(light.type, light.two_sided, light.right.xyz) ? light.right.z : 1;
+}
+
 public float diffuse_bounce(RtLight light)
 {
     return painted_lamp(light.type, light.two_sided, light.right.xyz) ? light.up.y : 1;

@@ -80,7 +80,7 @@ float3 lit_directly(RtSurface s, RtHitMaterial m, float3 view, float3 f0, float4
         }
         float3 arriving = l.light * (cosine / weight);
         sum += arriving / kPi;
-        highlight += arriving * specular(b, l.direction);
+        highlight += arriving * specular_strength(light) * specular(b, l.direction);
     }
     return sum;
 }

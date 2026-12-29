@@ -42,6 +42,28 @@ TEST_CASE("surfaces that shine in the sun do so in reflections too, once") {
         }
 }
 
+TEST_CASE("a painted lamp keeps its specular strength inside a reflection") {
+    // The painted host carries the direct specular factor in the spare
+    // right axis. The mirrored metal block has no diffuse response.
+    const auto light = [](float strength) {
+        SceneData scene = sunlit(0, true);
+        auto& lamp = scene.lights[0];
+        lamp.half_width = lamp.half_height = 1;
+        lamp.right = {-2, 2, strength};
+        lamp.up = {1, 0, 0};  // disable indirect light to isolate the direct highlight
+        Stage s(std::move(scene), {0, 1.2f, 2.2f}, {0, 0.2f, -0.6f});
+        s.frames(40);
+        double sum = 0;
+        for (double sample : reflected(s)) sum += sample;
+        return sum;
+    };
+    const double full = light(1), half = light(0.5f), off = light(0);
+    MESSAGE("painted highlight full / half / off: ", full, " / ", half, " / ", off);
+    REQUIRE(full > 0);
+    CHECK(std::abs(half / full - 0.5) < 0.05);
+    CHECK(off < 0.02 * full);
+}
+
 TEST_CASE("a plate reflects as much light of small lamps as there is, of one alone and of one among many") {
     // Three errors of 3 to 10% each once hid each other here, so the limits hold on both sides. One run scatters by 0.3 to 0.8% at
     // roughness 0.42, and by 2% at 0.12 with one lamp.
