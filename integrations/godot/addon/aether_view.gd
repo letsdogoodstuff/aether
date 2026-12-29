@@ -209,6 +209,8 @@ var camera: Camera3D          # the game's own
 var environment: Environment  # what lights the scene: its sky. Set by the game whenever it is another object
 var radiance := true          # bounced light and reflections; false: direct and sky, optional local fill
 var using_radiance := false   # actual path for the current camera, updated at the frame boundary
+var measure_host := false    # opt in to host_times(); never reads back a texture or waits for timings
+var _spent := {}
 var animated_materials := false  # true for painted wind, flowing water or live shader edits
 var temporal_mipmap_bias := -.5 # equivalent to the automatic offset on a Godot TAA viewport
 var emission_spill := 1.0:   # ray-hit brightness only, including reflection of the emitter
@@ -1382,6 +1384,7 @@ func _track_geometry() -> void:
 func _send_geometry() -> void:
 	if not on:
 		return
+	var mark := Time.get_ticks_usec() if measure_host else 0
 	for id: int in _rigs:
 		var known: Dictionary = _rigs[id]
 		var node := instance_from_id(id) as MeshInstance3D
@@ -1403,10 +1406,12 @@ func _send_geometry() -> void:
 					joints[n+2]=v.z
 		if _light.pose(known.slots,joints):
 			_dirty = true
+	if measure_host: mark = _interval("joints", mark)
 	if _dirty:
 		if _regroup: _join_static()
 		_dirty = false
 		_light.place_painted(_ray_places(),_surfaces,emission_spill)
+	if measure_host: _interval("scene", mark)
 
 
 # Express GI, reflections and lamps in the translating frame of a train,
@@ -1670,8 +1675,10 @@ func _process(delta: float) -> void:
 		end()
 		return
 	# Reading a mesh back has Godot wait for its queue: before that queue waits for our light.
+	var mark := Time.get_ticks_usec() if measure_host else 0
 	_track_geometry()
 	_drain(3000)
+	if measure_host: mark = _interval("edits", mark)
 	# Light what was painted in the picture before, and show that now.
 	if arrived:
 		arrived = false
@@ -1688,8 +1695,10 @@ func _process(delta: float) -> void:
 			push_warning("Aether: "+problem)
 			end()
 			return
+	if measure_host: mark = _interval("submit", mark)
 	_sample_origin()
 	_follow()
+	if measure_host: mark = _interval("follow", mark)
 	if _frames%8==0 or _sky_key==0:
 		_sky()
 	if _sky_wait>0:
@@ -1699,6 +1708,7 @@ func _process(delta: float) -> void:
 	_frames += 1
 	var index := _frames%4096+1
 	_paint(delta,_light.sample_offset(index))
+	if measure_host: _interval("paint", mark)
 
 
 func _show(view: Dictionary) -> void:
@@ -1771,6 +1781,18 @@ func save(folder: String) -> void:
 
 func gpu_times() -> PackedFloat64Array:
 	return _light.times() if _light else PackedFloat64Array()
+
+
+func _interval(stage: String, since: int) -> int:
+	var now := Time.get_ticks_usec()
+	_spent[stage] = (now-since)*.001
+	return now
+
+
+# Milliseconds on the main thread in the most recent frame. Read after
+# frame_post_draw. "submit" includes queue back-pressure and native encoding.
+func host_times() -> Dictionary:
+	return _spent.duplicate() if measure_host else {}
 
 
 func image_status() -> Dictionary:
