@@ -358,8 +358,8 @@ TEST_CASE("a painted floor pauses hidden MetalFX after a long rest and resumes t
     }
     q.camera.transform.m[12] += 0.01f;
     CHECK(show(true) == own);  // camera motion alone wakes it; history is shown while it warms
-    for (int i = 0; i < 20; ++i) show(false);
-    CHECK(show(false) == metalfx);
+    for (int i = 0; i < 11; ++i) show(false);
+    CHECK(show(false) == metalfx);  // back within twelve moving pictures
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 12; ++j) show(true);
         CHECK(show(false) == metalfx);  // short pauses need no warm-up

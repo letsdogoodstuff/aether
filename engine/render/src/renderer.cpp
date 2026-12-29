@@ -83,6 +83,7 @@ constexpr std::uint32_t kSpreads = 64;  // pictures: light in a new world is the
 constexpr float kMetalFxCounts = 8;
 constexpr std::uint32_t kFades = 4;  // pictures over which it goes back to MetalFX, which is softer
 constexpr std::uint32_t kSteady = 8;  // pictures of one size before a scaler is made for it
+constexpr std::uint32_t kWakeFrames = 8;  // shorter handoff after a settled host view already has a full-resolution history
 constexpr std::uint32_t kWarms = 16;  // pictures that MetalFX gathers unseen if it joins a view that is already shown
 constexpr std::uint32_t kAttributeFloats = 9;
 
@@ -2988,7 +2989,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         // Reproject the up-to-date host history immediately. Reset the stale
         // scaler, warm it unseen and fade to it as for a late scaler join.
         joins = true;
-        live.warms = kWarms;
+        live.warms = kWakeFrames;
     }
     const bool alone = live.scaler && live.warms == 0 && !resting && live.fades <= 1;
     way.specks_later = alone && !visible.unlit.any();  // what lies over the picture could not lie before those
