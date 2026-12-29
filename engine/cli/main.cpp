@@ -333,7 +333,6 @@ int run(const Options& options) {
     if (!options.mode.empty() && !ask("render.settings", Json(Json::Object{{"mode", options.mode}}))) return 1;
     if (options.play && !ask("sim.play", Json::make_object())) return 1;
     // What the process above has for this run: the snapshot to go back to, and the table and snapshots to keep.
-    bool restored = false;
     for (const std::string& line : told) {
         if (line.starts_with("mode ")) continue;
         if (line.starts_with("place ")) {
@@ -341,14 +340,13 @@ int run(const Options& options) {
             static_cast<void>(ask("render.settings", Json(Json::Object{{"mode", mode}})));
         }
         if (!line.starts_with("restore ") || line.size() < 11) continue;
-        restored = true;
         // What cannot be gone back to is one step less: the process above takes the next.
         if (!ask("game.recover", Json(Json::Object{{"snapshot", line.substr(10)}, {"cpp", line[8] == '1'}}))) return platform::guard::kCrashExit;
     }
     engine.told_by_guard(told);
 #ifdef AETHER_WINDOW
     // What the last run ended with is offered to somebody who can answer.
-    if (has_cpp && !restored && told.empty() && !options.headless && options.focus && !options.play) {
+    if (has_cpp && told.empty() && !options.headless && options.focus && !options.play) {
         const auto last = nexus::snapshots(engine_options.project);
         if (!last.empty()) {
             const auto minutes = std::max<std::int64_t>(0, (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() -
