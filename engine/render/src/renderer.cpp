@@ -1364,15 +1364,16 @@ struct Renderer::Impl {
         if (!gi || gi_width != width || gi_height != height || compact != compact_gi) {
             reflected.reset();
             gi.reset();
-            // Broad pools of colour still need probes on both sides of a
-            // silhouette. Keep the full grid and temporal reconstruction,
-            // concentrating savings in the cache and higher bounces.
+            // Broader pools of colour need fewer probe origins. Keep the
+            // full set of directions, adaptive coverage at silhouettes,
+            // per-pixel depth rejection and temporal reconstruction.
             radiance::GiSettings budget{};
             if (compact) {
                 budget.cache_cells = 1u << 17;
                 budget.lit_cells = 8192;
                 budget.bounce_rays = 2;
-                budget.max_adaptive_probes = 512;
+                budget.max_adaptive_probes = 450;
+                budget.probe_spacing = 24;
             }
             AETHER_TRY(made, radiance::RealtimeGi::create(device, rays->rt(), {.width = width, .height = height, .settings = budget, .load = from_package}));
             compact_gi = compact;
