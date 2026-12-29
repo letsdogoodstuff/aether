@@ -38,6 +38,7 @@ struct Frame {
     RenderCamera camera;
     float seconds = 0;
     bool cut = false;
+    StylizedLighting style{};
     double handed_ms = 0;
 };
 struct Times {
@@ -84,6 +85,7 @@ struct Plugin {
 
     std::mutex frames_mutex;  // for the two threads to pass frames without waiting for a picture
     std::map<std::uint64_t, Frame> frames;
+    StylizedLighting style{};
     std::shared_ptr<const RenderScene> last;
     std::vector<std::byte> last_input;
 
@@ -177,8 +179,9 @@ void finish_oldest(Plugin& p) {
     if (const auto it = p.times.find(oldest.number); it != p.times.end()) it->second.ours_ms = ms ? *ms : -1;
 }
 
-Settings settings_of(const AetherOptions& o) {
+Settings settings_of(const AetherOptions& o, const StylizedLighting& style) {
     Settings s{.mode = o.radiance != 0 ? Mode::radiance : Mode::fast, .resolution_scale = o.resolution_scale};
+    s.stylized = style;
     if (o.look == 0) {
         s.tone_curve = ToneCurve::linear;
         s.bloom = s.local_exposure = s.vignette = 0;
@@ -208,7 +211,7 @@ bool draw(Plugin& p, const Frame& frame, std::uint64_t number, std::uint32_t slo
     }
     auto drawn = p.renderer->live({.scene = frame.scene, .camera = frame.camera, .width = p.width, .height = p.height,
                                    .ev100 = std::log2(kNits / (1.2f * std::max(p.options.exposure, 1e-3f))), .seconds = std::clamp(frame.seconds, 0.0f, 0.1f),
-                                   .settings = settings_of(p.options), .cut = frame.cut, .target = p.ring[slot].get()});
+                                   .settings = settings_of(p.options, frame.style), .cut = frame.cut, .target = p.ring[slot].get()});
     if (!drawn) return say(p, drawn.error(), "live");
     done = drawn->done;
     return true;
@@ -345,9 +348,48 @@ bool start(Plugin& p, const std::filesystem::path& shaders) {
     p.ours = (__bridge id<MTLSharedEvent>)p.device->native_event(rhi::QueueType::graphics);
     p.theirs = [theirs newSharedEvent];
     p.found = [theirs newBufferWithLength:64 * 5 * 4 options:MTLResourceStorageModeShared];
+    if (!p.ours || !p.theirs || !p.found) return say(p, {{.message = "Metal handover resources unavailable"}}, "start");
     p.about = std::string("host device ") + theirs.name.UTF8String + " (" + NSStringFromClass([theirs class]).UTF8String + "), same object as ours: " + (theirs == own ? "yes" : "no") +
               ", same registry id: " + (theirs.registryID == own.registryID ? "yes" : "no") + ", host queue " + NSStringFromClass([p.unity->CommandQueue() class]).UTF8String;
     return true;
+}
+
+// Also handles a partial start, so a retry cannot mistake a device without a renderer for a ready plug-in.
+// p.mutex is held. Keep the loader interface and any diagnostic for the caller.
+void stop(Plugin& p) {
+    if (p.device) {
+        // Our queue may still wait for a texture that Unity will not read any more.
+        if (p.theirs.signaledValue < p.releases) p.theirs.signaledValue = p.releases;
+        if (p.renderer) (void)p.renderer->finish_live();
+        (void)p.device->wait_idle();
+    }
+    p.renderer.reset();
+    p.numbered.reset();
+    for (auto& t : p.ring) t.reset();
+    p.running.clear();
+    p.views = {};
+    p.native = {};
+    p.found = nil;
+    p.ours = p.theirs = nil;
+    p.device.reset();
+    // The next shared event starts at zero. Waiting on an old value would stall the new queue.
+    p.released = {};
+    p.releases = 0;
+    p.showing.reset();
+    p.options = {};
+    p.about.clear();
+    p.unity = nullptr;
+    p.last.reset();
+    p.last_input.clear();
+    p.meshes.clear();
+    p.world = new_world();
+    {
+        const std::lock_guard lock(p.frames_mutex);
+        p.frames.clear();
+        p.style = {};
+    }
+    const std::lock_guard lock(p.times_mutex);
+    p.times.clear();
 }
 
 }  // namespace
@@ -365,7 +407,9 @@ int32_t aether_start(const char* shader_directory, uint32_t width, uint32_t heig
         p.problem.clear();
         p.width = width;
         p.height = height;
-        return start(p, shader_directory) ? 1 : 0;
+        if (start(p, shader_directory)) return 1;
+        stop(p);
+        return 0;
     }
 }
 
@@ -373,16 +417,7 @@ void aether_stop(void) {
     @autoreleasepool {
         Plugin& p = plugin();
         const std::lock_guard lock(p.mutex);
-        if (!p.device) return;
-        // Our queue may still wait for a texture that Unity will not read any more.
-        if (p.theirs.signaledValue < p.releases) p.theirs.signaledValue = p.releases;
-        if (p.renderer) (void)p.renderer->finish_live();
-        (void)p.device->wait_idle();
-        p.renderer.reset();
-        p.numbered.reset();
-        for (auto& t : p.ring) t.reset();
-        p.running.clear();
-        p.device.reset();
+        if (p.device) stop(p);
     }
 }
 
@@ -395,6 +430,44 @@ void aether_set_options(const AetherOptions* options) {
     Plugin& p = plugin();
     const std::lock_guard lock(p.mutex);
     p.options = *options;
+}
+
+int32_t aether_style_defaults_v1(AetherStyleV1* out, uint32_t bytes) {
+    if (!out || bytes != sizeof(*out)) return 0;
+    const StylizedLighting s{};
+    *out = {.enabled = s.enabled ? 1u : 0u, .bands = s.bands, .shadow_strength = s.shadow_strength,
+            .bounce_saturation = s.bounce_saturation, .bounce_strength = s.bounce_strength, .highlight_softness = s.highlight_softness,
+            .haze = s.haze, .reflection_detail = s.reflection_detail, .spill = s.spill};
+    std::ranges::copy(s.shadow_color, out->shadow_color);
+    std::ranges::copy(s.haze_color, out->haze_color);
+    return 1;
+}
+
+int32_t aether_set_style_v1(const AetherStyleV1* style, uint32_t bytes) {
+    if (!style || bytes != sizeof(*style)) return 0;
+    const auto& in = *style;
+    // Both comparisons must pass. This rejects NaN and infinity as well.
+    const auto unit = [](float x) { return x >= 0 && x <= 1; };
+    const auto twice = [](float x) { return x >= 0 && x <= 2; };
+    if (in.enabled > 1 || in.bands < 2 || in.bands > 8 || !std::ranges::all_of(in.shadow_color, twice) || !std::ranges::all_of(in.haze_color, twice) ||
+        !unit(in.shadow_strength) || !twice(in.bounce_saturation) || !twice(in.bounce_strength) || !unit(in.highlight_softness) || !unit(in.haze) ||
+        !unit(in.reflection_detail) || !(in.spill >= 0 && in.spill <= 3)) return 0;
+    StylizedLighting s{};
+    s.enabled = in.enabled != 0;
+    s.bands = in.bands;
+    std::ranges::copy(in.shadow_color, s.shadow_color.begin());
+    s.shadow_strength = in.shadow_strength;
+    s.bounce_saturation = in.bounce_saturation;
+    s.bounce_strength = in.bounce_strength;
+    s.highlight_softness = in.highlight_softness;
+    std::ranges::copy(in.haze_color, s.haze_color.begin());
+    s.haze = in.haze;
+    s.reflection_detail = in.reflection_detail;
+    s.spill = in.spill;
+    Plugin& p = plugin();
+    const std::lock_guard lock(p.frames_mutex);
+    p.style = s;
+    return 1;
 }
 
 int32_t aether_add_mesh(const char* name, const float* positions, const float* normals, uint32_t vertices, const uint32_t* indices, uint32_t index_count, const uint32_t* parts,
@@ -440,6 +513,7 @@ void aether_frame(uint64_t number, const AetherView* view, const AetherInstance*
                 .seconds = view->seconds, .cut = view->cut != 0};
     frame.camera.previous_transform = frame.camera.transform;
     const std::lock_guard lock(p.frames_mutex);
+    frame.style = p.style;
     frame.handed_ms = (now() - begun) * 1000;
     p.frames[number] = std::move(frame);
 }

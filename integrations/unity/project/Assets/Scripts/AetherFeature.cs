@@ -15,7 +15,7 @@ public class AetherFeature : ScriptableRendererFeature
     class Pass : ScriptableRenderPass
     {
         class EventData { public IntPtr callback, number; public int what; }
-        class ShowData { public RTHandle from; }
+        class ShowData { public RTHandle from; public TextureHandle to; }
 
         static void AddEvent(RenderGraph graph, string name, int what)
         {
@@ -34,9 +34,16 @@ public class AetherFeature : ScriptableRendererFeature
             {
                 using var builder = graph.AddRasterRenderPass<ShowData>("Aether shows", out var data);
                 data.from = Ring[Number % (ulong)Ring.Length];
-                builder.SetRenderAttachment(frame.Get<UniversalResourceData>().activeColorTexture, 0, AccessFlags.WriteAll);
+                data.to = frame.Get<UniversalResourceData>().activeColorTexture;
+                builder.SetRenderAttachment(data.to, 0, AccessFlags.WriteAll);
                 builder.AllowPassCulling(false);
-                builder.SetRenderFunc(static (ShowData d, RasterGraphContext c) => Blitter.BlitTexture(c.cmd, d.from, ScaleBias, 0, false));
+                builder.SetRenderFunc(static (ShowData d, RasterGraphContext c) =>
+                {
+                    // The native Metal image starts at the top. URP render textures can start at the bottom.
+                    var uv = ScaleBias;
+                    if (c.GetTextureUVOrigin(d.to) == TextureUVOrigin.BottomLeft) { uv.w += uv.y; uv.y = -uv.y; }
+                    Blitter.BlitTexture(c.cmd, d.from, uv, 0, false);
+                });
             }
             AddEvent(graph, "Aether ends", Native.End);
         }

@@ -27,6 +27,21 @@ public static class Native
     [StructLayout(LayoutKind.Sequential)]
     public struct Options { public uint work, events, split, verify, loops, radiance; public float resolutionScale; public uint look; public float exposure; }
 
+    // Lighting style is independent of Options.look (tone mapping) and Options.radiance (rendering path).
+    // Get DefaultStyle before editing. The two RGB triplets are linear multipliers.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Style
+    {
+        public uint enabled, bands;
+        public Vector3 shadowColor;
+        public float shadowStrength, bounceSaturation, bounceStrength, highlightSoftness;
+        public Vector3 hazeColor;
+        public float haze, reflectionDetail, spill;
+    }
+
+    static readonly uint StyleBytes = (uint)Marshal.SizeOf<Style>();
+    [DllImport(Library)] static extern int aether_style_defaults_v1(out Style value, uint bytes);
+    [DllImport(Library)] static extern int aether_set_style_v1(in Style value, uint bytes);
     [DllImport(Library)] static extern int aether_start(string shaders, uint width, uint height);
     [DllImport(Library)] static extern IntPtr aether_problem();
     [DllImport(Library)] static extern IntPtr aether_about();
@@ -46,6 +61,17 @@ public static class Native
     public static uint RingSize => aether_ring_size();
     public static IntPtr RingTexture(uint index) => aether_ring_texture(index);
     public static void Set(in Options options) => aether_set_options(options);
+    public static Style DefaultStyle => aether_style_defaults_v1(out var value, StyleBytes) != 0
+        ? value : throw new InvalidOperationException("Aether style layout differs between the native library and C#.");
+    // Match Godot's automatic selection. Recompute on quality changes before applying any explicit overrides.
+    public static Style Stylized(float resolutionScale)
+    {
+        var style = DefaultStyle;
+        style.enabled = 1;
+        style.reflectionDetail = resolutionScale >= 0.999f ? 0.46f : 0;
+        return style;
+    }
+    public static bool SetStyle(in Style value) => aether_set_style_v1(value, StyleBytes) != 0;
     public static IntPtr Event => aether_event();
     public static bool WriteTimes(string path) => aether_write_times(path) != 0;
 

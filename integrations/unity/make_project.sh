@@ -6,6 +6,9 @@ here=$(cd "$(dirname "$0")" && pwd); build=$(cd "$1" && pwd); project=$2
 unity=${UNITY:-/Applications/Unity/Hub/Editor/7000.0.0a23/Unity.app}
 [ -f "$build/unity/aether_unity.dylib" ] || { echo "no plug-in in $build/unity: ninja aether_unity" >&2; exit 1; }
 if pgrep -f "Unity.app/Contents/MacOS/Unity( |$)" > /dev/null; then echo "an editor is open, left alone" >&2; exit 75; fi
+# Build.Setup recreates Assets/Gen. Refuse an existing path, even if it looks like a test.
+mkdir -p "$(dirname "$project")"
+mkdir "$project" || { echo "choose a new Unity project directory" >&2; exit 1; }
 mkdir -p "$project/Assets/Plugins/macOS" "$project/ProjectSettings"
 cp -R "$here/project/" "$project/"
 cp "$build/unity/aether_unity.dylib" "$project/Assets/Plugins/macOS/"

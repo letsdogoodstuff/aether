@@ -59,8 +59,28 @@ typedef struct {
     float exposure;     // the picture is multiplied by this
 } AetherOptions;
 
+// Kept separate from AetherOptions so an existing player can call a newer plug-in without changing its ABI.
+// Start from aether_style_defaults_v1. Both colours are linear RGB multipliers in [0,2].
+typedef struct {
+    uint32_t enabled;       // 0 realistic (default), 1 stylized
+    uint32_t bands;         // 2..8
+    float shadow_color[3];
+    float shadow_strength;  // 0..1
+    float bounce_saturation, bounce_strength;  // 0..2
+    float highlight_softness;  // 0..1
+    float haze_color[3];
+    float haze, reflection_detail;  // 0..1
+    float spill;  // 0..3
+} AetherStyleV1;
+
+// Both return zero for a bad pointer or size. Invalid values leave the last accepted style unchanged.
+// The next aether_frame receives this style. An already queued frame keeps its own settings.
+int32_t aether_style_defaults_v1(AetherStyleV1* out, uint32_t bytes);
+int32_t aether_set_style_v1(const AetherStyleV1* style, uint32_t bytes);
+
 // Creates the device, the renderer and the ring of textures. Returns 0 and leaves a message in aether_problem if it fails.
 int32_t aether_start(const char* shader_directory, uint32_t width, uint32_t height);
+// Disable render callbacks first. A new session needs fresh ring handles, meshes, options and style.
 void aether_stop(void);
 const char* aether_problem(void);  // the last error, empty if there was none
 const char* aether_about(void);    // the devices, and whether both sides have the same one

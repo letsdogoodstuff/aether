@@ -12,6 +12,9 @@ public class Bridge
 
     public void Collect()
     {
+        // A new native session has its own mesh IDs, even if the Unity scene survived the restart.
+        things.Clear();
+        lights.Clear();
         var known = new Dictionary<Mesh, uint>();
         int count = 0;
         foreach (var renderer in Object.FindObjectsByType<MeshRenderer>())

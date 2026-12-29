@@ -1,0 +1,22 @@
+# The first image is the real lighting reference. The camera, box pose and exposure stay fixed through returned.
+realistic mode=aether radiance=1 scale=1 look=0 move=0 warm=5 seconds=2 shot=1
+stylized mode=aether radiance=1 scale=1 look=0 stylized=1 move=0 warm=5 seconds=2 shot=1
+matte mode=aether radiance=1 scale=1 look=0 stylized=1 detail=0 move=0 warm=4 seconds=2 shot=1
+custom mode=aether radiance=1 scale=1 look=0 stylized=1 bands=4 shadow_r=0.52 shadow_g=0.75 shadow_b=1.08 shadow_strength=0.8 bounce_saturation=1.2 bounce_strength=0.9 highlight_softness=0.65 haze_r=0.52 haze_g=0.66 haze_b=1.0 haze=0.16 detail=1 spill=1.1 move=0 warm=5 seconds=2 shot=1
+returned mode=aether radiance=1 scale=1 look=0 move=0 warm=5 seconds=2 shot=1
+fast mode=aether radiance=0 scale=0.66666667 look=0 stylized=1 move=0 warm=3 seconds=2 shot=1
+balanced mode=aether radiance=1 scale=0.66666667 look=0 stylized=1 move=0 warm=4 seconds=2 shot=1
+restarted mode=aether restart=1 radiance=1 scale=1 look=0 move=0 warm=5 seconds=2 shot=1
+urp mode=urp move=0 warm=2 seconds=1 shot=1
+# Alternate the moving tests. Measure a complete pass without capturing or reading back a picture.
+original1 mode=aether radiance=1 scale=1 look=0 move=1 warm=3 seconds=5
+paint1 mode=aether radiance=1 scale=1 look=0 stylized=1 move=1 warm=3 seconds=5
+local1 mode=aether radiance=1 scale=1 look=0 stylized=1 detail=0 move=1 warm=3 seconds=5
+local2 mode=aether radiance=1 scale=1 look=0 stylized=1 detail=0 move=1 warm=3 seconds=5
+paint2 mode=aether radiance=1 scale=1 look=0 stylized=1 move=1 warm=3 seconds=5
+original2 mode=aether radiance=1 scale=1 look=0 move=1 warm=3 seconds=5
+paint3 mode=aether radiance=1 scale=1 look=0 stylized=1 move=1 warm=3 seconds=5
+original3 mode=aether radiance=1 scale=1 look=0 move=1 warm=3 seconds=5
+local3 mode=aether radiance=1 scale=1 look=0 stylized=1 detail=0 move=1 warm=3 seconds=5
+# Five numbered pixels per frame to check the shared texture handover with normal queue synchronization.
+checked mode=load loops=240 verify=1 warm=1 seconds=3

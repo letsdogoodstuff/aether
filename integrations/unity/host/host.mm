@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
         const id<MTLBuffer> pixels = [device newBufferWithLength:kWidth * kHeight * 4 options:MTLResourceStorageModeShared];
 
         const std::vector<Thing> room = read_room(argv[2]);
-        const std::uint32_t box = add_box(), sphere = add_sphere();
+        std::uint32_t box = add_box(), sphere = add_sphere();
         dispatch_semaphore_t under_way = dispatch_semaphore_create(3);
         std::uint64_t number = 1;
         for (int a = 4; a < argc; ++a) {
@@ -185,21 +185,48 @@ int main(int argc, char** argv) {
             for (std::string w; std::getline(words, w, ',');) with[w.substr(0, w.find('='))] = std::strtof(w.c_str() + w.find('=') + 1, nullptr);
             const auto get = [&](const char* key, float otherwise) { return with.contains(key) ? with[key] : otherwise; };
             const auto whole = [&](const char* key, float otherwise) { return static_cast<std::uint32_t>(get(key, otherwise)); };
+            // The last readback waited for both queues. Exercise recreation without launching another process.
+            if (get("restart", 0) != 0) {
+                aether_stop();
+                for (std::uint32_t i = 0; i < aether_ring_size(); ++i)
+                    if (aether_ring_texture(i) != nullptr) return 1;
+                if (get("retry", 0) != 0) {
+                    std::fprintf(stderr, "Checking recovery from an intentionally missing shader directory\n");
+                    if (aether_start((std::string(argv[1]) + "/missing").c_str(), kWidth, kHeight) != 0 || !*aether_problem()) return 1;
+                }
+                if (!aether_start(argv[1], kWidth, kHeight) || *aether_problem() || !aether_ring_texture(0)) return 1;
+                box = add_box();
+                sphere = add_sphere();
+                if (box != 0 || sphere != 1) return 1;
+                number = 1;
+            }
             const AetherOptions options{.work = whole("work", 2), .events = whole("events", 1), .split = whole("split", 0), .verify = whole("verify", 0), .loops = whole("loops", 0),
                                         .radiance = whole("radiance", 1), .resolution_scale = get("scale", 1), .look = whole("look", 0), .exposure = get("exposure", 1)};
             aether_set_options(&options);
+            AetherStyleV1 style{};
+            if (!aether_style_defaults_v1(&style, sizeof(style))) return 1;
+            style.enabled = whole("stylized", 0);
+            style.bands = whole("bands", static_cast<float>(style.bands));
+            style.reflection_detail = get("detail", style.enabled != 0 && options.resolution_scale >= 0.999f ? 0.46f : 0.0f);
+            if (!aether_set_style_v1(&style, sizeof(style))) {
+                std::fprintf(stderr, "%s: invalid lighting style\n", name.c_str());
+                return 1;
+            }
             const double begun = now(), warm = static_cast<double>(get("warm", 2)), length = static_cast<double>(get("seconds", 5));
             const bool moves = get("move", 1) != 0;
             bool measuring = false;
-            double last = begun;
+            double last = begun, from = begun;
             std::uint64_t frames = 0;
             for (;;) {
                 const double t = now();
                 if (!measuring && t - begun > warm) {
                     aether_write_times("/dev/null");
+                    // The first Metal pipeline compilation can outlast an entire warmup.
+                    from = now();
+                    frames = 0;
                     measuring = true;
                 }
-                if (t - begun > warm + length) break;
+                if (measuring && t - from > length) break;
                 @autoreleasepool {
                     std::vector<AetherInstance> instances;
                     std::vector<AetherSurface> surfaces;
