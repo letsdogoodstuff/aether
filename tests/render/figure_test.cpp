@@ -174,7 +174,7 @@ struct PaintedFloor {
                                           .bloom = 0, .local_exposure = 0, .vignette = 0},
                              .cut = true, .read_back = true};
 
-    explicit PaintedFloor(rhi::Device& gpu) {
+    explicit PaintedFloor(rhi::Device& gpu, float stored_roughness = 0.45f) {
         auto list = ok(gpu.begin_commands(rhi::QueueType::graphics, "paint floor"));
         const auto make = [&](rhi::Format format, std::array<float, 4> clear) {
             auto t = ok(gpu.create_texture({.format = format, .width = side, .height = side, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::attachment}));
@@ -187,7 +187,7 @@ struct PaintedFloor {
         const float n = view.camera.near_plane, f = view.camera.far_plane;
         color = make(rhi::Format::rgba16_float, {0.5f, 0.5f, 0.5f, 1});
         depth = make(rhi::Format::r32_float, {n * (f / 5 - 1) / (f - n), 0, 0, 0});
-        normal = make(rhi::Format::rgba8_unorm, {0.5f, 0.5f, 1, 0.45f});
+        normal = make(rhi::Format::rgba8_unorm, {0.5f, 0.5f, 1, stored_roughness});
         motion = make(rhi::Format::rg16_float, {});
         ok(gpu.wait(ok(gpu.submit(std::move(list)))));
         view.painted = render::PaintedSurfaces{.color = color, .depth = depth, .normal = normal, .motion = motion};
@@ -241,7 +241,7 @@ TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow ma
 
 TEST_CASE("a painted floor keeps each lamp across tile masks and shadow memory") {
     if (!device().has(rhi::Capability::ray_query)) return;
-    PaintedFloor floor(device());
+    PaintedFloor floor(device(), 0.18f);
     Stage s;
     s.add({{"SkyLight", R"({"intensity":0})"}});
     s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,1,0]})"}});
@@ -287,6 +287,18 @@ TEST_CASE("a painted floor keeps each lamp across tile masks and shadow memory")
         int difference = 0;
         for (std::size_t i = 0; i < result.size(); ++i) difference = std::max(difference, std::abs(reference[i] - result[i]));
         CHECK(difference <= 1);
+    }
+    // Zero source radius still casts a shadow. With the blocker ignored,
+    // only an explicit zero highlight may remove the glossy return.
+    const auto middle = PaintedFloor::side * PaintedFloor::side / 2 + PaintedFloor::side / 2;
+    for (auto hard : {sun, lamp}) {
+        const auto blocked = draw({hard});
+        hard.cast_shadows = false;
+        const auto glossy = draw({hard});
+        hard.right.z = 0;
+        const auto diffuse = draw({hard});
+        CHECK(glossy[middle] > diffuse[middle] + 5);
+        CHECK(diffuse[middle] > blocked[middle] + 5);
     }
 }
 
