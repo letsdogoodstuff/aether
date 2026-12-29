@@ -766,11 +766,13 @@ static func figure_look(material: ShaderMaterial) -> Dictionary:
 	var mode: Variant = material.get_shader_parameter("vertex_mode")
 	var area: Variant = material.get_shader_parameter("region")
 	var blend: Variant = material.get_shader_parameter("amount")
+	var mask: Variant = material.get_shader_parameter("cutoff")
 	if not pigment is Color: pigment = Color.WHITE
 	if not finish is Vector2: finish = Vector2(.8,0.)
 	var soft := .58 if area==3 else (.63 if area==4 else .85)
 	var rough := lerpf(finish.x,lerpf(soft,.28,finish.y),blend if blend!=null else 1.)
 	return {"color":pigment.srgb_to_linear(),"texture":material.get_shader_parameter("pattern"),
+		"cutoff":mask if mask!=null and mask>0. else -1.,
 		"vertex_colors":mode if mode!=null else 0,"roughness":rough,"metallic":finish.y,"glow_lights":false}
 
 
@@ -1877,8 +1879,14 @@ func _interval(stage: String, since: int) -> int:
 
 # Milliseconds on the main thread in the most recent frame. Read after
 # frame_post_draw. "submit" includes queue back-pressure and native encoding.
-func host_times() -> Dictionary:
-	return _spent.duplicate() if measure_host else {}
+# Edits include batch tracking and decal projection by default. Ask for
+# exclusive stages to add the columns without counting either one twice.
+func host_times(exclusive: bool = false) -> Dictionary:
+	if not measure_host: return {}
+	var times := _spent.duplicate()
+	if exclusive and times.has("edits"):
+		times.edits = maxf(0.,times.edits-times.get("batches",0.)-times.get("projections",0.))
+	return times
 
 
 func image_status() -> Dictionary:

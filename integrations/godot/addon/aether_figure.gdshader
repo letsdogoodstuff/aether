@@ -1,4 +1,4 @@
-// Optional material for opaque illustrated figures. Works on ordinary
+// Optional material for opaque or cutout illustrated figures. Works on ordinary
 // MeshInstance3D surfaces in Forward+ as well as Aether's painted view.
 // Shape the pigment, preserving real occlusion, lights and ground contact.
 // For ray proxies use pigment, pattern and vertex_mode, with glow_lights off.
@@ -6,6 +6,8 @@ shader_type spatial;
 render_mode cull_back, diffuse_lambert, specular_schlick_ggx;
 uniform sampler2D pattern : source_color, hint_default_white, filter_linear_mipmap_anisotropic;
 uniform vec4 pigment : source_color = vec4(1.);
+// Zero keeps opaque textures opaque, even if their alpha stores extra data.
+uniform float cutoff : hint_range(0.,1.) = 0.;
 uniform int vertex_mode : hint_enum("Ignore","Linear","sRGB") = 0;
 uniform int region : hint_enum("Fabric","Skin","Eyes","Hair","Leather","Metal") = 0;
 uniform vec2 surface = vec2(.8,0.);
@@ -32,7 +34,10 @@ void fragment() {
 	float threshold = face ? -.24 : .07;
 	float softness = max(face ? .22 : .075, .9 * fwidth(angle));
 	float side = smoothstep(threshold-softness,threshold+softness,angle);
-	vec3 base = texture(pattern,UV).rgb * pigment.rgb * dye;
+	vec4 cloth = texture(pattern,UV);
+	// Keep opaque depth writes and avoid sorting eyelashes or hair as glass.
+	if (cloth.a < cutoff) discard;
+	vec3 base = cloth.rgb * pigment.rgb * dye;
 	vec3 tint = face ? vec3(1.,.82,.85) : vec3(.69,.78,1.015);
 	vec3 lit = face ? vec3(1.17,1.06,1.) : vec3(1.21,1.13,1.015);
 	vec3 shade = base * mix(tint,lit,side);

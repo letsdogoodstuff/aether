@@ -98,6 +98,21 @@ func test():
 	print("Cutout luminance ",lit," ",dark)
 	check(lit>dark+.23,"rays pass through alpha slot")
 	check(view._pictures.size()==1,"two instances, one upload")
+	# An eyelash card in a skinned figure uses the same sampled alpha as
+	# the StandardMaterial3D slot. Keep the second instance as a control.
+	var lace := ShaderMaterial.new()
+	lace.shader = preload("res://addons/aether/aether_figure.gdshader")
+	lace.set_shader_parameter("pattern",cut.albedo_texture)
+	lace.set_shader_parameter("cutoff",cut.alpha_scissor_threshold)
+	one.material_override = lace
+	view.refresh(one)
+	var through := await photo("ink_slot")
+	var open := sample(through,Vector3(0,0,-1)).get_luminance()
+	check(open>dark+.23 and view._pictures.size()==1,"figure mask shares the cutout texture")
+	lace.set_shader_parameter("cutoff",0.)
+	view.refresh(one)
+	var solid := await photo("ink_solid")
+	check(open>sample(solid,Vector3(0,0,-1)).get_luminance()+.23,"zero cutoff closes the slot")
 	one.queue_free()
 	await frames(4)
 	check(view._pictures.size()==1,"retained texture still in use")

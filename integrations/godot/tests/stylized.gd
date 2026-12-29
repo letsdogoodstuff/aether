@@ -49,12 +49,16 @@ func test():
 	var figure := ShaderMaterial.new()
 	figure.shader = preload("res://addons/aether/aether_figure.gdshader")
 	var unset := View.figure_look(figure)
-	check(unset.color==Color.WHITE and not unset.glow_lights and unset.vertex_colors==0,"default character proxy")
+	check(unset.color==Color.WHITE and unset.cutoff<0. and not unset.glow_lights and unset.vertex_colors==0,"default character proxy")
 	figure.set_shader_parameter("pigment",Color("92afdd"))
 	figure.set_shader_parameter("region",3)
 	figure.set_shader_parameter("vertex_mode",1)
 	var proxy := View.figure_look(figure)
 	check(view._emits(figure) and is_equal_approx(proxy.roughness,.58) and proxy.vertex_colors==1,"figure rays and visible ink")
+	figure.set_shader_parameter("cutoff",.33)
+	check(is_equal_approx(View.figure_look(figure).cutoff,.33),"preserve an authored alpha test")
+	figure.set_shader_parameter("cutoff",0.)
+	check(View.figure_look(figure).cutoff<0.,"zero restores opaque rays")
 	var trim := SphereMesh.new()
 	trim.material = figure
 	body(trim,Vector3(-2.05,.51,.8),scene)
@@ -85,11 +89,17 @@ func test():
 		quit(2)
 		return
 	var handle = view._light
+	check(view.host_times().is_empty(),"timing disabled by default")
+	view.measure_host = true
 	check(not handle.set_stylized(PackedFloat32Array([1.])),"reject short native block")
 	for quality in ["fast","balanced","full","balanced_again"]:
 		var full: bool = quality=="full"
 		view.set_quality(quality!="fast",1. if full else 2./3.)
 		await frames(12)
+		var inclusive := view.host_times()
+		var separate := view.host_times(true)
+		check(is_equal_approx(inclusive.edits,separate.edits+separate.batches+separate.projections),"host interval accounting")
+		check(view.host_times()==inclusive,"timing snapshots are independent")
 		check(is_equal_approx(view.style_parameters().reflection_detail,.46 if full else 0.),"quality selects detail")
 		check(view.set_style("Realistic"),"restore physical")
 		var original := await photo(quality+"_before")
