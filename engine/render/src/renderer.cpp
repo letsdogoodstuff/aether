@@ -2981,7 +2981,9 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         list.draw({.vertex_count = 3});
         list.end_rendering();
         list.barrier(*back, Use::color_target, Use::fragment_read);
-    } else {
+    }
+    // LivePicture is always sRGB. A linear target and a simultaneous picture request need both outputs.
+    if (!request.linear || !back || request.read_back) {
         record_display(list, request.settings, *picture, exposure, compensation + (request.ev100 ? 0 : brighter + metering::meant(*live.ev100 + brighter, *live.night)), over);
         AETHER_CHECK(record_overlay(list, request.overlay));
     }
