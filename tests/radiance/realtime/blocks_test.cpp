@@ -44,7 +44,9 @@ double exact_irradiance(double z, double (*radiance)(double)) {
 // C++ makes the buffers and the shaders say where in them things lie, each with constants of its own.
 TEST_CASE("the shaders and the buffers go by the same number of probes, rays and places") {
     namespace gpu = aether::radiance::gpu;
-    CHECK(evaluate("sizes", 64)[0] == float4{gpu::kSpacing, gpu::kRays, gpu::kTileSlots, gpu::kAimed});
+    const auto sizes = evaluate("sizes", 64);
+    CHECK(sizes[0] == float4{gpu::kSpacing, gpu::kRays, gpu::kTileSlots, gpu::kAimed});
+    CHECK(sizes[1] == float4{gpu::kWideSpacing, gpu::kTileWords, 0, 0});
 }
 
 TEST_CASE("the octahedral map is exact both ways and covers equal areas") {

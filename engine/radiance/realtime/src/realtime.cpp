@@ -243,7 +243,7 @@ Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene,
     const std::initializer_list<std::pair<const char*, std::uint64_t>> buffers{
         {"tags", cells * 4}, {"keys", cells * 8}, {"touched", cells * 4}, {"updated", cells * 4}, {"points", cells * 32}, {"light", cells * 8}, {"cells", cells * 64}, {"links", cells * 256}, {"lots", cells * 8},
         {"counters", gpu::kCacheCounters * 4}, {"waiting", cells * 8}, {"chosen", std::uint64_t{desc.settings.lit_cells} * 4},
-        {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * (gpu::kTileSlots + 1) * 4}, {"probe_counters", gpu::kProbeCounters * 4},
+        {"probes_a", probes * 32}, {"probes_b", probes * 32}, {"tiles", tiles * gpu::kTileWords * 4}, {"probe_counters", gpu::kProbeCounters * 4},
         {"rays", probes * gpu::kRays * 4}, {"hits", probes * gpu::kRays * 16}, {"radiance", probes * gpu::kRays * 8},
         {"filtered_a", probes * gpu::kRays * 8}, {"filtered_b", probes * gpu::kRays * 8}, {"harmonics", probes * 64}, {"aimed", probes * gpu::kAimed * 16}, {"aiming", probes * 4}, {"texel_basis", gpu::kRays * 36},
         {"held", cells * 8}, {"glows", (kMaxGlows + 2 * gpu::kRays) * 4}, {"gaps", probes * 4}, {"agreed", probes * 4}};
@@ -363,10 +363,10 @@ Result<void> RealtimeGi::record(rhi::CommandList& c, const RtFrame& changed, con
         c.dispatch((g.grid[0] + 7) / 8, (g.grid[1] + 7) / 8);
         State::sync(c);
         s.bind(c, refine_8);
-        c.dispatch((s.desc.width / 8 + 7) / 8, (s.desc.height / 8 + 7) / 8);
+        c.dispatch((s.desc.width + 63) / 64, (s.desc.height + 63) / 64);  // include a last, partial sample step
         State::sync(c);
         s.bind(c, refine_4);
-        c.dispatch((s.desc.width / 4 + 7) / 8, (s.desc.height / 4 + 7) / 8);
+        c.dispatch((s.desc.width + 31) / 32, (s.desc.height + 31) / 32);
         State::sync(c);
         s.bind(c, place_finish);
         c.dispatch(1);

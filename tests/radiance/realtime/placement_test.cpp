@@ -56,7 +56,7 @@ public:
         const Texture depth_image = filled(rhi::Format::r32_float, std::as_bytes(std::span(depth))), normal_image = filled(rhi::Format::rg32_uint, std::as_bytes(std::span(normal)));
         const auto [across, down] = gpu::probe_grid(kWidth, kHeight, spacing);
         const std::uint32_t grid = across * down, capacity = grid + max_adaptive;
-        const Buffer probes = readback(std::uint64_t{capacity} * sizeof(ProbeData)), tiles = readback(grid * (gpu::kTileSlots + 1) * 4), counters = readback(64), cache_counters = readback(gpu::kCacheCounters * 4);
+        const Buffer probes = readback(std::uint64_t{capacity} * sizeof(ProbeData)), tiles = readback(grid * gpu::kTileWords * 4), counters = readback(64), cache_counters = readback(gpu::kCacheCounters * 4);
         gpu::Gi g{};
         g.view = {kEye.view.clip_from_world, kEye.view.clip_from_world, {}, four(kEye.view.forward, n), four(kEye.view.right, f), four(kEye.view.up, 0), {kWidth, kHeight}, {}};
         g.depth = ok(device().texture_descriptor(depth_image)), g.normal = ok(device().texture_descriptor(normal_image));
@@ -212,4 +212,40 @@ TEST_CASE("when too many probes are wanted, the shortage is spread over the imag
     for (std::size_t i = kGrid; i < r.probes.size(); ++i) ++quarter[((r.probes[i].pixel & 0xFFFF) >= kWidth / 2 ? 1u : 0u) + ((r.probes[i].pixel >> 16) >= kHeight / 2 ? 2u : 0u)];
     MESSAGE("wanted ", r.wanted, ", placed ", r.adaptive, ", by quarter of the image: ", quarter[0], " ", quarter[1], " ", quarter[2], " ", quarter[3]);
     for (const int q : quarter) CHECK(q > static_cast<int>(r.adaptive) / 8);  // half of a fair share
+}
+
+TEST_CASE("adaptive probes have exactly one published entry even when a tile or the global pool fills") {
+    Placement placement;
+    // Every 4x4 square of each 24-pixel tile has a different depth. Thirty-five extra surfaces compete for 16 places.
+    const auto dense = [](std::uint32_t x, std::uint32_t y) { return Pixel{2 + static_cast<float>((x / 4) % 6 + ((y / 4) % 6) * 6), {0, 0, 1}}; };
+    for (const auto spacing : {16u, 24u}) {
+        const auto [across, down] = gpu::probe_grid(kWidth, kHeight, spacing);
+        const auto grid = across * down;
+        for (const auto budget : {17u, 6400u}) {
+            CAPTURE(spacing);
+            CAPTURE(budget);
+            const auto r = placement.run_on(dense, budget, {3, 2}, spacing);
+            std::vector<std::uint32_t> linked(r.adaptive);
+            for (std::uint32_t tile = 0; tile < grid; ++tile) {
+                const auto list = tile * (gpu::kTileSlots + 1), count = r.tiles[list];
+                const auto coarse = r.tiles[grid * (gpu::kTileSlots + 1) + 2 * tile];
+                REQUIRE(count <= gpu::kTileSlots);
+                REQUIRE(coarse <= count);
+                if (budget == 6400 && spacing == 24 && tile % across + 1 < across) CHECK(count == gpu::kTileSlots);
+                for (std::uint32_t slot = 0; slot < count; ++slot) {
+                    const auto number = r.tiles[list + 1 + slot];
+                    REQUIRE(number >= grid);
+                    REQUIRE(number < r.probes.size());
+                    ++linked[number - grid];
+                    const auto pixel = r.probes[number].pixel, x = pixel & 0xFFFF, y = pixel >> 16;
+                    CHECK(y / spacing * across + x / spacing == tile);
+                    if (slot < coarse) {
+                        CHECK(x % 8 == 3);
+                        CHECK(y % 8 == 2);
+                    }
+                }
+            }
+            CHECK(std::ranges::all_of(linked, [](std::uint32_t n) { return n == 1; }));
+        }
+    }
 }
