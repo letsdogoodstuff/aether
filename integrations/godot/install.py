@@ -13,6 +13,8 @@ import shutil
 from tempfile import TemporaryDirectory, mkdtemp
 from zipfile import ZipFile
 
+import kit_build
+
 PREFIX = "addons/aether/"
 REQUIRED = {
     "aether.gdextension", "aether_view.gd", "aether_figure.gdshader",
@@ -22,7 +24,7 @@ REQUIRED = {
 }
 
 
-def read_kit(archive):
+def read_kit(archive, *, source=None):
     with ZipFile(archive) as z:
         names = z.namelist()
         if len(names) != len(set(names)):
@@ -47,10 +49,30 @@ def read_kit(archive):
         missing = REQUIRED - set(files)
         if missing or files["AETHER_VERSION.txt"] != z.read("VERSION.txt"):
             raise ValueError(f"Incomplete or mixed kit. Missing {sorted(missing)}")
+        if kit_build.STAMP in manifest:
+            hashes = {name: sha256(data).hexdigest() for name, data in files.items()
+                      if name.startswith("bin/") or name.startswith("shaders/") and name.endswith(".shader")}
+            kit_build.verify(z.read(kit_build.STAMP), hashes, source)
+        elif source is not None:
+            raise ValueError("Legacy kit without a native build record. Use ordinary verification "
+                             "or rebuild and package Aether before checking --source.")
+        if source is not None:
+            check_source(files, source)
         return files
 
 
-def check_source(files, root=Path(__file__).resolve().parents[2]):
+def check_inputs(root, commit):
+    """Packaging must not claim a revision for pending renderer or add-on edits."""
+    git = ["git", "-C", str(root)]
+    paths = [*kit_build.NATIVE, "integrations/godot/addon"]
+    changes = subprocess.check_output(git + ["diff", "--name-only", commit, "--", *paths], text=True)
+    new = subprocess.check_output(git + ["ls-files", "--others", "--exclude-standard", "--",
+                                        *kit_build.NATIVE], text=True)
+    if changes or new:
+        raise ValueError("Build inputs differ from the kit revision:\n" + (changes + new).strip())
+
+
+def check_source(files, root):
     """Check the pin and the developer's source tree, without requiring a build."""
     rev = re.search(rb"^Checkout at packaging: ([a-f0-9]{40})$",
                     files["AETHER_VERSION.txt"], re.MULTILINE)
@@ -62,13 +84,7 @@ def check_source(files, root=Path(__file__).resolve().parents[2]):
         raise ValueError(f"Package revision {commit} is not in this Aether branch")
     # A host can move past the kit for unrelated documentation, integrations
     # or tests. A changed renderer, bindings or shader requires a fresh kit.
-    inputs = ["CMakeLists.txt", "cmake", "engine", "shaders", "integrations/godot/addon",
-              "integrations/godot/*.mm", "integrations/godot/*.h",
-              "integrations/godot/profile.json", "integrations/godot/CMakeLists.txt"]
-    diff = subprocess.check_output(git + ["diff", "--name-only", commit, "--", *inputs],
-                                   text=True).strip()
-    if diff:
-        raise ValueError("Build inputs differ from the kit:\n" + diff)
+    check_inputs(root, commit)
     for path in (root / "integrations/godot/addon").iterdir():
         if path.suffix in (".gd", ".gdextension", ".gdshader") and files.get(path.name) != path.read_bytes():
             raise ValueError(f"Kit differs from Aether source in {path.name}")
@@ -132,14 +148,12 @@ def main():
     parser.add_argument("project", type=Path, help="Folder containing project.godot")
     parser.add_argument("--install", action="store_true", help="Replace the add-on, with a backup")
     parser.add_argument("--source", action="store_true",
-                        help="Also compare with the Aether checkout containing this installer")
+                        help="Require a build record and compare it with this Aether Git checkout")
     args = parser.parse_args()
     if not (args.project / "project.godot").is_file():
         parser.error("Choose the Godot project root")
     try:
-        files = read_kit(args.archive)
-        if args.source:
-            check_source(files)
+        files = read_kit(args.archive, source=kit_build.ROOT if args.source else None)
     except (KeyError, ValueError) as error:
         parser.error(str(error))
     if args.install:

@@ -3,14 +3,18 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from unittest import TestCase, main
+from unittest import TestCase, main, skipUnless
 from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import install as kit
+import kit_build as build
+import pack
 
 
 class BundleTest(TestCase):
@@ -98,6 +102,126 @@ class BundleTest(TestCase):
         with self.assertRaisesRegex(ValueError, "symlinks"):
             kit.install(self.project, {"foo": b"bar"})
         self.assertFalse((self.project / "foo").exists())
+
+    def test_legacy_kits_require_repack_only_for_source_check(self):
+        self.pack()
+        self.assertIn("aether_view.gd", kit.read_kit(self.archive))
+        with self.assertRaisesRegex(ValueError, "Legacy kit"):
+            kit.read_kit(self.archive, source=self.project)
+
+
+class BuildRecordTest(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "a checkout"
+        self.out = self.root / "build/alternate"
+        self.dest = self.root.parent / "staged/addons/aether"
+        (self.root / "shaders").mkdir(parents=True)
+        (self.root / "shaders/resolve.slang").write_text("renderer source")
+        self.here = self.root / "integrations/godot"
+        (self.here / "addon").mkdir(parents=True)
+        (self.here / "aether_godot.mm").write_text("binding source")
+        for name in build.SCRIPTS:
+            (self.here / "addon" / name).write_text(name)
+        (self.out / "godot").mkdir(parents=True)
+        (self.out / "shaders").mkdir()
+        self.library = self.out / "godot/aether_godot.dylib"
+        self.library.write_bytes(b"test library")
+        self.packages = self.out / "godot/packages.txt"
+        paths = []
+        for shader in ("skin", "painted", "resolve", "direct_maps_plain", "direct_rays_plain", "other"):
+            path = self.out / "shaders" / (shader + ".shader")
+            path.write_bytes(shader.encode())
+            paths.append(str(path))
+        self.packages.write_text("\n".join(paths) + "\n")
+        self.record = self.out / "godot" / build.STAMP
+        build.prepare(self.root, self.out)
+        build.record(self.root, self.out)
+
+    def stage(self):
+        return build.stage(self.root, self.out, self.dest)
+
+    def test_reject_missing_build_record(self):
+        self.record.unlink()
+        with self.assertRaisesRegex(ValueError, "Rebuild"):
+            self.stage()
+        self.assertFalse(self.dest.exists())
+
+    def test_reject_swapped_binary_shader_and_partial_package_list(self):
+        for path in (self.library, self.out / "shaders/resolve.shader", self.packages):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(original.rsplit(b"\n", 2)[0] if path == self.packages else b"older output")
+                with self.assertRaisesRegex(ValueError, "linked build"):
+                    self.stage()
+                self.assertFalse(self.dest.exists())
+                path.write_bytes(original)
+
+    def test_reject_changed_inputs_including_edits_during_build(self):
+        original = self.record.read_bytes()
+        for path in (self.root / "shaders/resolve.slang", self.here / "aether_godot.mm"):
+            data = path.read_bytes()
+            path.write_bytes(b"updated")
+            with self.assertRaisesRegex(ValueError, "during the build"):
+                build.record(self.root, self.out)
+            with self.assertRaisesRegex(ValueError, "native sources"):
+                self.stage()
+            self.assertEqual(self.record.read_bytes(), original)
+            path.write_bytes(data)
+
+    def test_script_only_iteration_and_repeatability(self):
+        old = self.record.read_bytes()
+        (self.here / "addon/aether_view.gd").write_text("in progress")
+        (self.out / "shaders/developer.shader").write_text("unlisted")
+        build.prepare(self.root, self.out)
+        build.record(self.root, self.out)
+        self.assertEqual(self.stage(), old)
+        self.assertNotIn(bytes(self.root), old)
+        self.assertEqual((self.dest / "aether_view.gd").read_text(), "in progress")
+        self.assertFalse((self.dest / "shaders/developer.shader").exists())
+        self.assertTrue((self.dest / "shaders/.gdignore").exists())
+        with self.assertRaisesRegex(ValueError, "Refusing"):
+            self.stage()
+
+    @skipUnless(shutil.which("git"), "Source validation requires Git")
+    def test_package_remote_checkout_and_source_changes(self):
+        def git(root, *args):
+            subprocess.run(["git", "-C", root, "-c", "user.name=Kit test",
+                            "-c", "user.email=kit@example.invalid", "-c", "commit.gpgSign=false", *args],
+                           check=True, stdout=subprocess.DEVNULL)
+
+        archive = self.root.parent / "portable.zip"
+        (self.here / "README.md").write_text("guide")
+        (self.root / "LICENSE").write_text("fixture")
+        git(self.root, "init", "-q")
+        git(self.root, "add", "integrations", "shaders", "LICENSE")
+        git(self.root, "commit", "-qm", "Native renderer")
+        with patch.multiple(pack, ROOT=self.root, BUILD=self.out, HERE=self.here), \
+                patch.object(pack, "notices", return_value="fixture"), redirect_stdout(StringIO()):
+            pack.main(archive)
+            other = self.root.parent / "second checkout"
+            git(self.root, "clone", "-q", "--local", str(self.root), str(other))
+            self.assertFalse((other / "build").exists())
+            self.assertIn("aether_view.gd", kit.read_kit(archive, source=other))
+            git(other, "checkout", "-qb", "another-branch")
+            (other / "README.md").write_text("only documentation")
+            git(other, "add", "README.md")
+            git(other, "commit", "-qm", "Newer documentation")
+            self.assertIn("aether_view.gd", kit.read_kit(archive, source=other))
+            (other / "shaders/resolve.slang").write_text("newer")
+            with self.assertRaisesRegex(ValueError, "native sources"):
+                kit.read_kit(archive, source=other)
+            (self.here / "addon/aether_view.gd").write_text("uncommitted")
+            with self.assertRaisesRegex(ValueError, "revision"):
+                pack.main(self.root.parent / "dirty.zip")
+            git(self.root, "add", "integrations")
+            (self.root / "shaders/resolve.slang").write_text("changed after link")
+            git(self.root, "add", "shaders")
+            git(self.root, "commit", "-qm", "Change native input")
+            with self.assertRaisesRegex(ValueError, "native sources"):
+                pack.main(self.root.parent / "stale.zip")
+            self.assertFalse((self.root.parent / "stale.zip").exists())
 
 
 if __name__ == "__main__":

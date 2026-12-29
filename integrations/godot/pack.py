@@ -7,6 +7,9 @@ import sys
 import tempfile
 import zipfile
 
+import install
+import kit_build
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = Path(os.environ.get("AETHER_BUILD", ROOT / "build" / "release")).resolve()
@@ -36,7 +39,9 @@ def main(dest):
     with tempfile.TemporaryDirectory(prefix="aether-kit-") as tmp:
         folder = Path(tmp)
         addon = folder / "addons/aether"
-        subprocess.run([HERE / "stage.sh", addon], check=True)
+        install.check_inputs(ROOT, commit)
+        stamp = kit_build.stage(ROOT, BUILD, addon)
+        (folder / kit_build.STAMP).write_bytes(stamp)
         (folder / "README.md").write_bytes((HERE / "README.md").read_bytes())
         (addon / "LICENSE.txt").write_bytes((ROOT / "LICENSE").read_bytes())
         (addon / "THIRD_PARTY.txt").write_text(notices())
@@ -45,6 +50,8 @@ def main(dest):
             "Checkout at packaging: " + commit + "\n"
         )
         (addon / "AETHER_VERSION.txt").write_bytes((folder / "VERSION.txt").read_bytes())
+        # Recheck the staged scripts and pin before creating the archive.
+        install.check_source({p.name: p.read_bytes() for p in addon.iterdir() if p.is_file()}, ROOT)
         entries = sorted(p for p in folder.rglob("*") if p.is_file())
         for path in entries:
             if path.suffix in (".dylib", ".shader") and os.fsencode(ROOT) in path.read_bytes():
@@ -62,4 +69,7 @@ def main(dest):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: python3 integrations/godot/pack.py new-kit.zip")
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))

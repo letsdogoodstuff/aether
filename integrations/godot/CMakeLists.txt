@@ -14,3 +14,19 @@ add_dependencies(aether_godot aether_render_shaders)
 # A shared build can also contain Player, Unity or test-only shader packages.
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/godot/packages.txt"
      CONTENT "$<JOIN:$<TARGET_PROPERTY:aether_render_shaders,AETHER_PACKAGES>,\n>\n")
+
+# Bind an input fingerprint to the actual link, not to whichever checkout
+# happens to be current when a developer runs pack.py. A shader-only edit
+# also needs a new record, whereas script-only iteration needs no rebuild.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(stamp_script "${CMAKE_CURRENT_SOURCE_DIR}/kit_build.py")
+set(stamp_dir "${CMAKE_BINARY_DIR}/godot")
+add_custom_target(aether_godot_inputs
+  COMMAND Python3::Interpreter -B "${stamp_script}" inputs "${CMAKE_BINARY_DIR}"
+  BYPRODUCTS "${stamp_dir}/inputs.sha256" VERBATIM)
+add_dependencies(aether_godot aether_godot_inputs)
+set_property(TARGET aether_godot APPEND PROPERTY LINK_DEPENDS
+  "${stamp_dir}/inputs.sha256" "${stamp_dir}/packages.txt" "${stamp_script}")
+add_custom_command(TARGET aether_godot POST_BUILD
+  COMMAND Python3::Interpreter -B "${stamp_script}" record "${CMAKE_BINARY_DIR}"
+  BYPRODUCTS "${stamp_dir}/AETHER_BUILD.json" VERBATIM)
