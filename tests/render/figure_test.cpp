@@ -7,10 +7,12 @@
 #include <format>
 #include <numbers>
 
+#include "../rhi/metalfx.h"
 #include "gpu.h"
 #include "posed.h"
 #include "ray_scene.h"
 #include "shape_watch.h"
+#include "view.h"
 
 using namespace test;
 
@@ -300,6 +302,74 @@ TEST_CASE("a painted floor keeps each lamp across tile masks and shadow memory")
         CHECK(glossy[middle] > diffuse[middle] + 5);
         CHECK(diffuse[middle] > blocked[middle] + 5);
     }
+}
+
+TEST_CASE("a painted floor pauses hidden MetalFX after a long rest and resumes through motion and cuts") {
+    auto& gpu = device();
+    if (!gpu.has(rhi::Capability::temporal_upscaler) || !gpu.has(rhi::Capability::ray_query)) return;
+    auto r = ok(render::Renderer::create(gpu, {.shaders = AETHER_SHADER_DIR}));
+    PaintedFloor floor(gpu);
+    Stage s;
+    s.add({{"SkyLight", R"({"intensity":0})"}});
+    auto scene = std::make_shared<render::RenderScene>(*s.extract());
+    scene->lights.push_back({.type = render::LightType::directional, .cast_shadows = false, .direction = {0, -1, 0}, .intensity = 70});
+    auto& q = floor.view;
+    q.scene = scene;
+    q.width = q.height = PaintedFloor::side * 3 / 2;
+    q.settings.resolution_scale = 2.0f / 3;
+    const auto target = ok(gpu.create_texture({.format = rhi::Format::rgba16_float, .width = q.width, .height = q.height,
+                                               .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::attachment}));
+    q.linear = q.count_not_finite = true;
+    q.target = target.get();
+    std::uint32_t sent = 0, received = 0;
+    int previous = 0;
+    const auto take = [&](const render::LiveResult& out) {
+        for (const auto& p : out.pictures) {
+            CAPTURE(received);
+            REQUIRE(p.width == q.width);
+            REQUIRE(p.height == q.height);
+            CHECK(p.not_finite == 0);
+            const int center = std::to_integer<int>(p.rgba[p.height / 2 * p.pitch + p.width / 2 * 4]);
+            CHECK(center > 32);  // no blank picture during either handoff, including the first frame after a cut
+            if (received != 0) CHECK(std::abs(previous - center) < 16);
+            previous = center;
+            ++received;
+        }
+    };
+    const auto show = [&](bool still) {
+        q.painted->still = still;
+        q.painted->jitter_before = q.painted->jitter;
+        ++sent;
+        const auto jitter = still ? render::rest_jitter(sent) : render::frame_jitter(sent);
+        q.painted->jitter = {jitter[0], jitter[1]};
+        const auto out = ok(r->live(q));
+        q.cut = false;
+        take(out);
+        CHECK(out.upscaler_problem.empty());
+        return out.upscaler;
+    };
+    using enum render::Upscaler;
+    CHECK(show(false) == metalfx);
+    for (int i = 0; i < 32; ++i) show(true);
+    {
+        // A stray MetalFX submission here would fail and disable it permanently.
+        const BrokenMetalFX broken;
+        CHECK(show(true) == own);
+    }
+    q.camera.transform.m[12] += 0.01f;
+    CHECK(show(true) == own);  // camera motion alone wakes it; history is shown while it warms
+    for (int i = 0; i < 20; ++i) show(false);
+    CHECK(show(false) == metalfx);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 12; ++j) show(true);
+        CHECK(show(false) == metalfx);  // short pauses need no warm-up
+    }
+    for (int i = 0; i < 32; ++i) show(true);
+    CHECK(show(true) == own);
+    q.cut = true;
+    CHECK(show(false) == metalfx);
+    take(ok(r->finish_live()));
+    CHECK(received == sent);
 }
 
 TEST_CASE("a painted floor skips the meter on a fixed linear target and resumes automatic exposure at the same size") {

@@ -2737,11 +2737,12 @@ struct Renderer::Impl {
         std::uint32_t still = 0;
         std::array<Target, 2> history;
         std::size_t latest = 0;
-        UpscalerHandle scaler;    // MetalFX's. It has a history of its own, so it also goes on while something else is shown
+        UpscalerHandle scaler;    // MetalFX's, kept even when a settled host uses only our accumulation
         Target moving;            // what it made
         bool alone = false;       // that was the last picture
         std::uint32_t warms = 0;  // pictures until it may be shown
         std::uint32_t fades = 0;  // pictures until only it is shown
+        std::uint32_t hidden = 0; // consecutive stable host pictures after the handoff to our own history, capped at kWarms
         std::shared_ptr<const RenderScene> scene;  // of the last picture, with its camera, settings and exposure
         RenderCamera camera;
         Extent projection{};
@@ -2965,22 +2966,38 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         back = *request.target;
     }
     AETHER_TRY(list, device.begin_commands(QueueType::graphics, "live"));
-    // Else ours is shown: at rest, and while the two change places.
-    const bool alone = live.scaler && live.warms == 0 && !(still && live.still + 1 >= kRestsAfter) && live.fades <= 1;
+    // At rest our accumulator first takes a full MetalFX result as its seed.
+    // Only after that handoff and another warm-up interval of stable host
+    // pictures can we stop updating the now invisible second history. Short
+    // pauses, streaming, exposure changes and transitions keep both running.
+    const bool resting = still && live.still + 1 >= kRestsAfter;
+    const bool stable = live.scaler && !joins && resting && !live.alone && live.warms == 0 && live.fades == kFades &&
+                        request.painted && request.linear && request.target && request.ev100 && live.stored_exposure == exposure &&
+                        beginning.whole && !arriving && !loading() && (!rays || !rays->waiting());
+    const bool was_paused = live.hidden == kWarms;
+    live.hidden = stable ? std::min(live.hidden + 1, kWarms) : 0;
+    const bool paused = live.hidden == kWarms;
+    if (was_paused && !paused) {
+        // Reproject the up-to-date host history immediately. Reset the stale
+        // scaler, warm it unseen and fade to it as for a late scaler join.
+        joins = true;
+        live.warms = kWarms;
+    }
+    const bool alone = live.scaler && live.warms == 0 && !resting && live.fades <= 1;
     way.specks_later = alone && !visible.unlit.any();  // what lies over the picture could not lie before those
     AETHER_CHECK(record_frame(list, way, frame, visible, false));
     const std::uint32_t gx = (request.width + 7) / 8, gy = (request.height + 7) / 8;
     Target &history = live.history[live.latest], &next = live.history[1 - live.latest];
     const float least = still ? least_weight(live.still + 1, rest, share()) : 0.0f;
     Target* picture = &next;
-    if (live.scaler) {
+    if (live.scaler && !paused) {
         const auto pass = list.pass("upscale");
         for (Target* t : {&targets.sum, &targets.depth, &targets.motion}) t->to(list, Use::compute_read);
         live.moving.to(list, Use::compute_write);
         list.upscale(live.scaler, {.color = targets.sum.texture, .depth = targets.depth.texture, .motion = targets.motion.texture, .output = live.moving.texture, .jitter = frame.jitter, .reset = joins});
         live.moving.to(list, Use::compute_read);
         const float rescale = exposure / live.stored_exposure;
-        if (live.warms > 0 || (still && live.still + 1 >= kRestsAfter)) {
+        if (live.warms > 0 || resting) {
             if (live.alone) record_upscale(list, frame, live.moving, next, true, still, 1, least, kMetalFxCounts);
             else record_upscale(list, frame, history, next, true, still, rescale, least);
             live.warms -= std::min(live.warms, 1u);
@@ -3069,7 +3086,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         }
     }
     auto submitted = device.submit(std::move(list));
-    if (!submitted && live.scaler) {
+    if (!submitted && live.scaler && !paused) {
         // Whatever MetalFX has, it would have it again: the picture is drawn once more, without it.
         metalfx.give_up(submitted.error().empty() ? "it failed" : submitted.error().front().message);
         while (!live.running.empty()) AETHER_CHECK(collect(out));
@@ -3100,7 +3117,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     out.whole = beginning.whole;
     out.missing = std::exchange(missing, {});
     out.still = live.still;
-    out.upscaler = !scaled() ? Upscaler::none : live.scaler && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
+    out.upscaler = !scaled() ? Upscaler::none : live.scaler && !paused && live.warms == 0 ? Upscaler::metalfx : Upscaler::own;
     if (scaled()) out.upscaler_problem = metalfx.problem();
     out.settled = static_cast<float>(live.still) * share() >= static_cast<float>(rest.frames) && !loading() && !arriving && (request.ev100 || !live.measured || (std::fabs(*live.measured - *live.ev100) < 0.01f && live.night == night));  // not measured: all is black, and the exposure stays
     return out;
