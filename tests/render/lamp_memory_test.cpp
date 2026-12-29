@@ -438,6 +438,32 @@ TEST_CASE("a lamp comes out, is lit, comes to be, reaches further, or is carried
     });
 }
 
+TEST_CASE("painted spots turn into view among distant and backward lamps") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    Stage s;
+    floor_and_night(s, 20);
+    const auto bank = [&](bool on) {
+        auto copy = std::make_shared<render::RenderScene>(*s.extract(on ? 1u : 0u));
+        for (std::uint32_t i = 0; i < 16; ++i) {
+            const float x = i < 10 ? -2.5f + 0.7f * static_cast<float>(i) : 60.0f;
+            // Eight change together, more than a tile can ask for outright.
+            // Two stay turned away, six never reach the visible floor.
+            const float y = on && i < 8 ? -1.0f : 1.0f;
+            copy->lights.push_back({.entity = {100 + i}, .type = render::LightType::spot, .position = {x, 2.5f, 0}, .direction = {0, y, 0},
+                                    .right = {-2, 1.3f, 0}, .up = {0.9f, 1, 0}, .intensity = 600, .range = 3.5f, .cos_outer = 0.92f,
+                                    .half_width = 1, .half_height = 1});
+        }
+        return copy;
+    };
+    const auto away = bank(false), toward = bank(true);
+    Shots shots;
+    for (int i = 0; i < 20; ++i)
+        shots.push_back({.scene = i < 8 ? away : toward, .camera = look({0, 4, 3}, {0, 0, 0}, 55), .width = 320, .height = 180, .ev100 = 6,
+                         .settings = {.shadows = render::Shadows::rays, .bloom = 0, .local_exposure = 0, .vignette = 0},
+                         .cut = i == 0, .read_back = true});
+    check_exactly("painted spotlight discovery", shots, true);
+}
+
 TEST_CASE("something that hid a lamp goes, changes its shape or lets light through") {
     if (!device().has(rhi::Capability::ray_query)) return;
     const auto film = [](const char* name, const std::function<void(Stage&, EntityId)>& change) {
