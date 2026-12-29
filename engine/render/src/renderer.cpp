@@ -1610,12 +1610,20 @@ struct Renderer::Impl {
     bool casts_shadow(const RenderInstance& i) const { return i.cast_shadows && i.light_visible && scene->materials[i.material].opacity >= 0.5f; }
 
     // `gathers`: targets.sum is to hold the average of many frames, not one frame at a time.
-    Result<void> prepare_targets(Extent size, Extent shown, bool gathers) {
+    Result<void> prepare_targets(Extent size, Extent shown, bool gathers, bool needs_display = true) {
         const auto [width, height] = size;
         const bool kept = targets.width == width && targets.height == height && targets.shown == shown;
-        if (kept && targets.gathers == gathers) return {};
         if (!kept) targets = {};
         constexpr TextureUsage drawn = TextureUsage::sampled | TextureUsage::attachment, computed = TextureUsage::sampled | TextureUsage::storage;
+        // A fixed-exposure linear host supplies its own lens. A later view may need ours at exactly the same size.
+        if (needs_display && !targets.display.texture) {
+            AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed | TextureUsage::attachment));
+            AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
+            AETHER_CHECK(lens->resize(shown.width, shown.height));
+            targets.display = std::move(display);
+            targets.grid = std::move(grid);
+        }
+        if (kept && targets.gathers == gathers) return {};
         const auto make = [&](Target& out, std::string label, Format format, TextureUsage usage) -> Result<void> {
             AETHER_TRY(t, make_target(std::move(label), format, width, height, usage));
             out = std::move(t);
@@ -1643,13 +1651,8 @@ struct Renderer::Impl {
         AETHER_TRY(distances, make_target("distances", Format::r32_float, across, down, computed));
         targets.distances = std::move(distances);
         occlusion_known = false;
-        AETHER_TRY(display, make_target("display", Format::rgba8_unorm, shown.width, shown.height, computed | TextureUsage::attachment));
-        targets.display = std::move(display);
-        AETHER_TRY(grid, make_target("brightness grid", Format::rg32_float, kGridWidth, kGridHeight, computed));
-        targets.grid = std::move(grid);
         AETHER_TRY(openness, make_target("openness", Format::rgba16_float, (width + kOpennessTile - 1) / kOpennessTile, (height + kOpennessTile - 1) / kOpennessTile, computed));
         targets.openness = std::move(openness);
-        AETHER_CHECK(lens->resize(shown.width, shown.height));
         targets.shown = shown;
         targets.width = width;
         targets.height = height;
@@ -2727,7 +2730,7 @@ struct Renderer::Impl {
 
     // ---- live pictures
 
-    struct Pending { Submission done; std::uint64_t number = 0; Readback grid; std::shared_ptr<Readback> picture, linear; float night = 0, brighter = 0; };
+    struct Pending { Submission done; std::uint64_t number = 0; std::optional<Readback> grid; std::shared_ptr<Readback> picture, linear; float night = 0, brighter = 0; };
     struct Live {
         std::uint64_t number = 0;  // of the next picture
         std::uint32_t still = 0;
@@ -2745,6 +2748,7 @@ struct Renderer::Impl {
         std::optional<float> ev100, measured;  // without compensation
         std::uint64_t counts_from = 0;         // the first picture whose measurement says something about what is there now
         bool used_to = false;                  // ev100 comes from such a measurement
+        bool skipped_meter = false;            // the last picture went straight to a fixed-exposure host
         std::optional<float> night;            // see night_of; it changes within a second
         float stored_exposure = 1;
         std::unordered_map<EntityId, Mat4> shown;  // where everything was in it
@@ -2766,8 +2770,10 @@ Result<void> Renderer::Impl::collect(LiveResult& out) {
     Pending p = std::move(live.running.front());
     live.running.pop_front();
     AETHER_CHECK(device.wait(p.done));
-    AETHER_TRY(measured, read_ev100(p.grid, p.night, p.brighter));
-    if (measured && p.number >= live.counts_from) live.measured = measured;
+    if (p.grid && p.number >= live.counts_from) {
+        AETHER_TRY(measured, read_ev100(*p.grid, p.night, p.brighter));
+        if (measured) live.measured = measured;
+    }
     if (const auto timings = device.timings(p.done)) {
         double end = 0;
         for (const PassTiming& t : *timings)
@@ -2828,7 +2834,8 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         live = {};
         live.number = number;
     }
-    AETHER_CHECK(prepare_targets(drawn, shown, false));
+    const bool skip_meter = request.linear && request.target && request.ev100 && !onto && !request.read_back;
+    AETHER_CHECK(prepare_targets(drawn, shown, false, !skip_meter));
     if (anew) {
         for (Target& t : live.history) {
             // 16 bits are not enough: what each picture adds to a long average is less than their rounding error.
@@ -2903,7 +2910,13 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     const bool first_light = live.measured && !live.used_to && std::fabs(*live.measured - *live.ev100) >= kCoarse;
     if (request.ev100) {
         live.ev100 = *request.ev100;
-    } else if (!live.ev100 || arrived || first_light) {
+        if (skip_meter) {
+            // An older measurement may still be in flight. On return to automatic exposure, meter the current view.
+            live.measured.reset();
+            live.counts_from = live.number + 1;
+            live.used_to = false;
+        }
+    } else if (!live.ev100 || live.skipped_meter || arrived || first_light) {
         AETHER_TRY(metered, meter(way, now, visible, night, brighter));
         live.ev100 = metered.value_or(live.ev100.value_or(kGuess));
         live.measured.reset();
@@ -2994,7 +3007,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     if (way.specks_later && specks->any()) AETHER_CHECK(record_specks_over(list, frame, *picture, shown));
     const std::optional<Descriptor> over = settle_unlit(list, visible, frame, anew, still, least);
     if (!over) unlit->rest();
-    record_measure(list, *picture, shown, exposure, over);
+    if (!skip_meter) record_measure(list, *picture, shown, exposure, over);
     if (request.linear && back) {
         const auto pass = list.pass("window");
         picture->to(list, Use::fragment_read);
@@ -3021,8 +3034,10 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
         list.barrier(*back, Use::color_target, onto ? Use::present : Use::fragment_read);
     }
     Pending pending{.done = {}, .number = live.number, .grid = {}, .picture = {}, .night = night, .brighter = brighter};
-    AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
-    pending.grid = std::move(grid);
+    if (!skip_meter) {
+        AETHER_TRY(grid, record_readback(list, targets.grid, kGridWidth, kGridHeight));
+        pending.grid = std::move(grid);
+    }
     if (request.read_back) {
         // Buffers that nobody looks at any more are used again: a new one costs the system 8 MB of fresh pages at 1080p.
         const auto unused = std::ranges::find_if(live.pool, [](const auto& r) { return r.use_count() == 1; });
@@ -3069,6 +3084,7 @@ Result<LiveResult> Renderer::Impl::draw_live(const LiveRequest& request, std::op
     lit_world = request.scene->world;
     live.latest = 1 - live.latest;
     live.stored_exposure = exposure;
+    live.skipped_meter = skip_meter;
     live.still = still ? live.still + 1 : 0;
     if (!way.raster_meshes()) live.shown.clear();  // motion already comes from the host
     else if (live.scene != chosen) live.remember(*chosen);
