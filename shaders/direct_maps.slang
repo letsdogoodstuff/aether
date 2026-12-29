@@ -123,7 +123,7 @@ struct MapVisibility : IVisibility
         to = light.position.xyz - p;
         float d2 = dot(to, to);
         float3 x = light.right.xyz, y = light.up.xyz;
-        bool rect = light.type == kRect;
+        bool rect = rectangular_source(light);
         if (!rect) { basis(l, x, y); x *= light.direction.w; y *= light.direction.w; }
         float3 tx, ty;
         basis(l, tx, ty);

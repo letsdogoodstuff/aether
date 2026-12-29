@@ -345,6 +345,7 @@ struct Renderer::Impl {
     bool lamps_unknown = true, lamps_renumbered = true;
     bool lamps_of_live = false;
     std::uint32_t light_count = 0;
+    bool plain_lights = false;  // every source in light_buffer is analytic, with no projector
     LocalShadows shadows;
     Target sun_maps, local_maps;
     std::uint32_t sun_layers = 0, local_layers = 0, local_size = 0;
@@ -1040,7 +1041,14 @@ struct Renderer::Impl {
         AETHER_TRY(c, make_buffer("lights", bytes_of(lights)));
         light_buffer = std::move(c);
         light_count = static_cast<std::uint32_t>(lights.size());
-        lamps_renumbered |= lamp_memory.number(std::span(s.lights).first(lights.size()));
+        const auto uploaded = std::span(s.lights).first(lights.size());
+        // Keep the decision tied to this exact buffer, including texture
+        // reloads. A single projector or panel needs the general shader,
+        // even when it casts no shadow or follows many ordinary sources.
+        plain_lights = std::ranges::all_of(uploaded, [](const RenderLight& l) {
+            return !l.pattern && !l.two_sided && (l.type == LightType::directional || l.type == LightType::point || l.type == LightType::spot);
+        });
+        lamps_renumbered |= lamp_memory.number(uploaded);
         return {};
     }
 
@@ -1259,7 +1267,7 @@ struct Renderer::Impl {
         lamp_words = 0;
     }
     // Direct light with many lamps. The same picture as without the memory, in less time.
-    Result<void> record_remembered(CommandList& list, const Way& way, const blocks::DirectInputs& inputs, bool throwing) {
+    Result<void> record_remembered(CommandList& list, const Way& way, const blocks::DirectInputs& inputs) {
         const gpu::uint2 size = inputs.frame.size;
         const gpu::uint2 tiles{(size[0] + kLampTile - 1) / kLampTile, (size[1] + kLampTile - 1) / kLampTile};
         const std::uint32_t count = tiles[0] * tiles[1], words = lamp_memory.words();
@@ -1307,8 +1315,8 @@ struct Renderer::Impl {
                                         .jitter = std::exchange(lamp_jitter, inputs.frame.jitter)};
         AETHER_TRY(solid, rays->rt().view());
         const bool alpha = (solid.flags & 4) != 0;
-        Pipeline& looks = throwing ? (alpha ? look_thrown_alpha : look_thrown_solid) : alpha ? look_alpha : look_solid;
-        Pipeline& lights = throwing ? (alpha ? remembered_thrown_alpha : remembered_thrown_solid) : alpha ? remembered_alpha : remembered_solid;
+        Pipeline& looks = plain_lights ? (alpha ? look_alpha : look_solid) : alpha ? look_thrown_alpha : look_thrown_solid;
+        Pipeline& lights = plain_lights ? (alpha ? remembered_alpha : remembered_solid) : alpha ? remembered_thrown_alpha : remembered_thrown_solid;
         list.barrier(Use::compute_write, Use::compute_read | Use::compute_write);
         lamps_shown.to(list, Use::compute_read);
         AETHER_TRY(looking, rays->rt().view(alpha ? looks.get() : PipelineHandle{}));
@@ -1904,21 +1912,20 @@ struct Renderer::Impl {
             t.direct.to(list, Use::compute_write);
             const blocks::DirectInputs inputs{.frame = frame, .lights = lights, .depth = t.depth.read, .normal = t.normal.read, .albedo = t.albedo.read,
                                               .surface = t.surface.read, .brdf_table = brdf_target.read, .clamped = clamped_descriptor, .target = t.direct.write};
-            const bool throwing = std::ranges::any_of(scene->lights, [](const RenderLight& l) { return static_cast<bool>(l.pattern); });
             if (way.shadows == Shadows::rays && lamp_memory.lamps() >= remember_lamps_from) {
                 t.motion.to(list, Use::compute_read);
-                AETHER_CHECK(record_remembered(list, way, inputs, throwing));
+                AETHER_CHECK(record_remembered(list, way, inputs));
             } else if (way.shadows == Shadows::rays) {
                 drop_lamps();
                 (void)rays->take_moved();  // nobody asks for it
                 AETHER_TRY(solid, rays->rt().view());
                 const bool alpha = (solid.flags & 4) != 0;
-                Pipeline &full = throwing ? thrown_alpha : direct_alpha, &closed = throwing ? thrown_solid : direct_solid;
+                Pipeline &full = plain_lights ? direct_alpha : thrown_alpha, &closed = plain_lights ? direct_solid : thrown_solid;
                 AETHER_TRY(view, rays->rt().view(alpha ? full.get() : PipelineHandle{}));
                 dispatch(list, alpha ? full : closed, blocks::DirectRays{.scene = view, .inputs = inputs}, gx, gy);
             } else {
                 AETHER_TRY(views, describe(view_buffer));
-                dispatch(list, throwing ? thrown_maps : direct_maps, blocks::DirectMaps{.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read,
+                dispatch(list, plain_lights ? direct_maps : thrown_maps, blocks::DirectMaps{.inputs = inputs, .views = views, .sun_maps = sun_maps.read, .local_maps = local_maps.read,
                                                                .compare = compare_descriptor, .sun_views = shadows.sun_views,
                                                                .enabled = way.shadows == Shadows::maps ? 1u : 0u}, gx, gy);
             }

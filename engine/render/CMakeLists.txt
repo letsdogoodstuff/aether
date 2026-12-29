@@ -52,11 +52,11 @@ foreach(source IN LISTS packages)
     list(APPEND outputs ${output})
   endforeach()
 endforeach()
-# The direct light of scenes in which no lamp throws a picture.
+# Direct light with only directional, point and spot sources, without projectors.
 foreach(name direct_rays direct_maps)
   set(output ${AETHER_SHADER_DIR}/${name}_plain.shader)
   add_custom_command(OUTPUT ${output}
-    COMMAND aether_shaderc ${shader_dir}/${name}.slang -o ${output} --depfile ${output}.d -I ${radiance_dir}/rt_scene -I ${shader_dir} -D NO_LAMP_PATTERNS=1
+    COMMAND aether_shaderc ${shader_dir}/${name}.slang -o ${output} --depfile ${output}.d -I ${radiance_dir}/rt_scene -I ${shader_dir} -D PLAIN_DIRECT_LIGHTS=1
     DEPENDS aether_shaderc ${shader_dir}/${name}.slang
     DEPFILE ${output}.d
     COMMENT "Compiling shader ${name}_plain"
