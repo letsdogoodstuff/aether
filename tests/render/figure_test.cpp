@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <numbers>
@@ -161,6 +162,108 @@ TEST_CASE("a bent mesh looks like the same mesh bent on the CPU, also in shadow 
     same_as_on_the_cpu(bent(0), "straight");
     same_as_on_the_cpu(bent(0.6f), "leaning");    // the same figure: a refit
     same_as_on_the_cpu(bent(-1.8f), "folded");    // far from what the tree was built for
+}
+
+namespace {
+// A host has drawn just a grey floor, five metres below the camera. Everything in the scene is for rays.
+struct PaintedFloor {
+    static constexpr std::uint32_t side = 96;
+    rhi::Owned<rhi::TextureHandle> color, depth, normal, motion;
+    render::LiveRequest view{.scene = {}, .camera = look({0, 5, 0}, {0, 0, 0}, 50), .width = side, .height = side, .ev100 = 5.0f,
+                             .settings = {.shadows = render::Shadows::rays, .sky_visibility = false, .ambient_occlusion = false,
+                                          .bloom = 0, .local_exposure = 0, .vignette = 0},
+                             .cut = true, .read_back = true};
+
+    explicit PaintedFloor(rhi::Device& gpu) {
+        auto list = ok(gpu.begin_commands(rhi::QueueType::graphics, "paint floor"));
+        const auto make = [&](rhi::Format format, std::array<float, 4> clear) {
+            auto t = ok(gpu.create_texture({.format = format, .width = side, .height = side, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::attachment}));
+            list.barrier(t, rhi::Use::none, rhi::Use::color_target);
+            list.begin_rendering({.colors = {{.texture = t, .clear = clear}}});
+            list.end_rendering();
+            list.barrier(t, rhi::Use::color_target, rhi::Use::fragment_read);
+            return t;
+        };
+        const float n = view.camera.near_plane, f = view.camera.far_plane;
+        color = make(rhi::Format::rgba16_float, {0.5f, 0.5f, 0.5f, 1});
+        depth = make(rhi::Format::r32_float, {n * (f / 5 - 1) / (f - n), 0, 0, 0});
+        normal = make(rhi::Format::rgba8_unorm, {0.5f, 0.5f, 1, 0.45f});
+        motion = make(rhi::Format::rg16_float, {});
+        ok(gpu.wait(ok(gpu.submit(std::move(list)))));
+        view.painted = render::PaintedSurfaces{.color = color, .depth = depth, .normal = normal, .motion = motion};
+    }
+
+    std::vector<int> draw_floor(render::Renderer& r) const {
+        ok(r.live(view));
+        const auto result = ok(r.finish_live());
+        REQUIRE(result.pictures.size() == 1);
+        const auto& p = result.pictures.front();
+        std::vector<int> out;
+        for (std::uint32_t y = 0; y < side; ++y)
+            for (std::uint32_t x = 0; x < side; ++x) out.push_back(std::to_integer<int>(p.rgba[y * p.pitch + x * 4]));
+        return out;
+    }
+};
+}  // namespace
+
+TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow maps can still draw it") {
+    auto gpu = ok(rhi::Device::create({}));
+    if (!gpu.has(rhi::Capability::ray_query)) return;
+    auto r = ok(render::Renderer::create(gpu, {.shaders = AETHER_SHADER_DIR}));
+    PaintedFloor floor(gpu);
+    Stage s;
+    s.add({{"PointLight", R"({"lumens":20000,"range":10})"}, {"Transform", R"({"position":[0,4,0]})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,1,0]})"}});
+    floor.view.scene = s.extract();
+    const auto geometry = [&] { return gpu.memory()[rhi::MemoryCategory::geometry].bytes; };
+    const auto before = geometry();
+    const auto shadow = [&] {
+        const auto picture = floor.draw_floor(*r);
+        const std::size_t middle = PaintedFloor::side * PaintedFloor::side / 2 + PaintedFloor::side / 2;
+        CHECK(picture[middle] + 30 < picture[middle + PaintedFloor::side / 3]);
+    };
+    shadow();
+    const auto traced = geometry();
+    CHECK(traced < before + (1u << 20));  // the minimum shared raster vertex and index store alone would cost 4 MiB
+    floor.view.settings.shadows = render::Shadows::maps;
+    shadow();  // same scene pointer, now with shadow views and the material and instance tables
+    CHECK(geometry() > traced + (3u << 20));
+    floor.view.settings.shadows = render::Shadows::rays;
+    shadow();
+    // Also switch back to native drawing between submissions, without a cut.
+    floor.view.read_back = false;
+    ok(r->live(floor.view));
+    floor.view.cut = false;
+    floor.view.painted.reset();
+    ok(r->live(floor.view));
+    ok(r->finish_live());
+}
+
+TEST_CASE("a painted floor receives the same shadow from a figure and its CPU-bent mesh") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    PaintedFloor floor(device());
+    Stage s;
+    s.add({{"PointLight", R"({"lumens":20000,"range":10})"}, {"Transform", R"({"position":[0,4,0]})"}});
+    const auto scene = s.extract();
+    std::vector<int> previous;
+    for (const float angle : {0.9f, -0.9f}) {
+        const auto joints = bent(angle);
+        const auto figure = std::make_shared<render::RenderScene>(*scene), plain = std::make_shared<render::RenderScene>(*scene);
+        add_figure(*figure, joints, joints, stands());
+        add_plain(*plain, joints, stands());
+        floor.view.scene = figure;
+        const auto ours = floor.draw_floor(renderer());
+        floor.view.scene = plain;
+        const auto expected = floor.draw_floor(renderer());
+        const auto off = [&](const std::vector<int>& other) {
+            std::size_t count = 0;
+            for (std::size_t i = 0; i < ours.size(); ++i) count += std::abs(ours[i] - other[i]) > 20 ? 1u : 0u;
+            return count;
+        };
+        CHECK(off(expected) < ours.size() / 100);
+        if (!previous.empty()) CHECK(off(previous) > ours.size() / 100);  // the shadow actually follows the pose
+        previous = ours;
+    }
 }
 
 TEST_CASE("a figure of glass is bent like any other") {
