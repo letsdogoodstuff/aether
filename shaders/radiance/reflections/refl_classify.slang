@@ -25,9 +25,9 @@ void classify(uint2 pixel : SV_DispatchThreadID, uint index : SV_GroupIndex, uin
 {
     if (index == 0) gs_count = gs_kinds = 0;
     GroupMemoryBarrierWithGroupSync();
-    float2 rm = refl.surface[pixel].xy;
-    float depth = refl.depth[pixel], roughness = max(rm.x, kMinRoughness);
     bool inside = all(pixel < refl.size);
+    float2 rm = inside ? refl.surface[pixel].xy : 0;
+    float depth = inside ? refl.depth[pixel] : 0, roughness = max(rm.x, kMinRoughness);
     if (inside) refl.packed_out[pixel] = depth > 0 ? pack_near(refl.view.distance(depth), roughness, refl.normal[pixel].x) : 0;
     bool served = inside && depth > 0 && ray_share(refl, roughness) > 0, wanted = served && traces(refl, pixel, roughness);
     uint place = 0;

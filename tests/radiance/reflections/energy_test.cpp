@@ -85,3 +85,37 @@ TEST_CASE("surfaces that are no metals reflect what the path tracer says") {
         CHECK(close(sum / exact, 1, 0.08));
     }
 }
+
+// A rough plate crosses tile and screen edges. At reduced detail it fits
+// in quads. At full detail the same finish needs rays and per-pixel history.
+// The uniform sky makes any stale entry visible, whichever path ran last.
+TEST_CASE("a rough plate keeps the sky when reflection detail changes at odd sizes") {
+    SceneData d;
+    d.add(quad({0, 0, -3}, {5, 0, 1}, {0.9f, 0, -4.5f}), {.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.40f});
+    d.uniform_sky(static_cast<float>(kSky));
+    Stage s(std::move(d), {0, 2, 0}, {0, 0, -3}, {.detail = 0.46f}, 127, 73);
+    s.frames(32);
+    for (const float detail : {0.46f, 1.0f, 0.46f, 1.0f}) {
+        s.settings().detail = detail;
+        for (const float frames : {32.0f, 0.0f, 1.0f}) {
+            s.settings().max_history = frames;
+            s.frames(1);
+            const auto image = s.result(false);
+            bool finite = true;
+            double peak = 0, low = kSky;
+            for (std::size_t i = 0; i < image.size(); ++i) {
+                const double value = luminance(image[i]);
+                finite &= std::isfinite(value);
+                peak = std::max(peak, value);
+                // Centre and near edge of the plate are known to be visible.
+                if (i % s.width >= 32 && i % s.width < 96 && i / s.width >= 36)
+                    low = std::min(low, value);
+            }
+            MESSAGE("detail ", detail, ", history ", frames, ", rays ", s.rays(), ", least on plate ", low, ", peak ", peak);
+            CHECK((s.rays() > 0) == (detail == 1));
+            CHECK(finite);
+            CHECK(low > kSky * 0.95);
+            CHECK(peak < kSky * 1.05);
+        }
+    }
+}

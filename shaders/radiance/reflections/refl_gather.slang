@@ -140,12 +140,13 @@ Now glossy_now(uint2 pixel, Pixel p)
     uint2 quad = pixel / 2, nearest = pixel;
     if (interval == 4) nearest = quad * 2 + quad_pixel(quad, refl.frame);
     else if (interval == 2 && !traces(refl, pixel, p.roughness)) nearest.x ^= 1;
-    add_ray(rays, p, nearest, all(nearest == pixel));
+    bool inside = all(nearest < refl.size);
+    if (inside) add_ray(rays, p, nearest, all(nearest == pixel));
     if (interval > 1)
     {
         // In quads, on a spiral by the golden angle. From farther away than the lobe blurs, rays suit it so badly that the limit in add_ray takes
         // their light. The limits are a choice: half of all of them gives 7.1 % in blocks in glossy_room and double 7.4 %, against 7.2 %.
-        float away = (refl.traced_ray[nearest].y & 0xFFFF) != 0 ? abs(refl.traced[nearest].w) : kFar;
+        float away = inside && (refl.traced_ray[nearest].y & 0xFFFF) != 0 ? abs(refl.traced[nearest].w) : kFar;
         float radius = min(lerp(1.5, 7, saturate((p.roughness - kSharp) / 0.25)), 0.3 * lobe_blur(refl, p, away));
         float turn = 2 * kPi * gradient_noise(pixel, refl.frame);
         for (uint i = 0; i < refl.resolve_samples; ++i)
@@ -209,7 +210,7 @@ Past recall(float2 at, Pixel p, float expected)
         if (any(q < 0) || any(q >= int2(refl.size))) continue;
         Near old = Near(refl.old_packed[q]);
         if (old.along <= 0) continue;
-        if (old.roughness >= probes_only(refl) && was_soft(refl, q)) continue;  // no history of this kind there
+        if (was_soft(refl, q)) continue;  // even the cutoff may have changed since that frame
         float2 w2 = lerp(1 - f, f, float2(step));
         float w = w2.x * w2.y;
         if (w < 1e-4 || abs(old.along - expected) > 0.03 * expected / slant || dot(old.normal, p.normal) < 0.8 || abs(old.roughness - p.roughness) > 0.1) continue;
@@ -322,6 +323,14 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     if (past.weight <= 0.01)
     {
         old = trend = 0;
+        // A narrow, newly visible bevel can have only one ray and no
+        // matching neighbour. At grazing angles use the same starting
+        // estimate as an adjacent rough surface. Leave mirrors alone.
+        if (!sharp && p.n_dot_v < 0.5 && refl.surface[pixel].y <= 0.05 && now.confidence > 0)
+        {
+            now.light = exposed(refl, pixel, now.light, 0, light_response(refl, pixel), p.n_dot_v);
+            brightness = luminance(now.light);
+        }
         // Better a pixel that lacks some light than a black one, until the next frame.
         if (now.confidence <= 0 && any(now.light > 0)) now.confidence = 0.05;
     }
@@ -350,7 +359,11 @@ void gather(uint group : SV_GroupID, uint2 local : SV_GroupThreadID)
     {
         float before = luminance(old.rgb);
         trend.z = 1 / lerp(1 / max(trend.z, 0.01), 1 / max(now.distance, 0.01), 0.3 * now.confidence);
-        old.w = follow(refl, trend, brightness, before, old.w, now.confidence);
+        // On a glossy dielectric a switch elsewhere cannot justify
+        // discarding our estimate of the noise. Mirrors, metals and
+        // actual local changes keep the quick response.
+        bool local_switch = sharp || refl.surface[pixel].y > 0.05 || (refl.flags & kLocalChange) == 0 || light_response(refl, pixel) > 0;
+        old.w = follow(refl, trend, brightness, before, old.w, now.confidence, local_switch);
     }
     float longest = sharp ? min(refl.max_history, 16) : refl.max_history;
     float count = min(old.w + now.confidence, longest);

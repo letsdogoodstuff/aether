@@ -22,10 +22,11 @@ Pixel pixel_of(Near n, uint2 at)
     return p;
 }
 
-// The average so far at a place among the quads, from those that showed the same surface. No frames in it: there is none.
-float4 remembered(float2 at, Pixel p, float expected, float apart)
+// Interpolate both estimates only across compatible surfaces. Zero frames means no history.
+float4 remembered(float2 at, Pixel p, float expected, float apart, out float4 early)
 {
     float4 old = 0;
+    early = 0;
     float2 corner = floor(at), f = at - corner;
     float weight = 0;
     for (uint i = 0; i < 4; ++i)
@@ -33,13 +34,27 @@ float4 remembered(float2 at, Pixel p, float expected, float apart)
         int2 step = int2(i & 1, i >> 1), q = int2(corner) + step;
         float2 w2 = lerp(1 - f, f, float2(step));
         float w = w2.x * w2.y;
-        if (w < 1e-3 || any(q < 0) || any(q * 2 + 1 >= int2(refl.size))) continue;
-        uint2 shown = uint2(q) * 2 + quad_pixel(q, refl.frame - 1);  // the pixel that worked for these four
+        if (w < 1e-3 || any(q < 0) || any(q * 2 >= int2(refl.size))) continue;
+        uint2 shown = old_representative(refl, uint2(q));
         Near was = Near(refl.old_packed[shown]);
-        if (was.along <= 0 || abs(was.along - expected) > apart || dot(was.normal, p.normal) < 0.8) continue;
-        old += (was_soft(refl, shown) ? refl.soft[q] : refl.history[shown]) * w;
+        if (was.along <= 0 || abs(was.along - expected) > apart || dot(was.normal, p.normal) < 0.8 || abs(was.roughness - p.roughness) > 0.1) continue;
+        if (was_soft(refl, shown))
+        {
+            old += refl.soft[q] * w;
+            float4 first = refl.history[early_place(uint2(q))];
+            early += float4(first.rgb, second_moment(luminance(first.rgb), first.w)) * w;
+        }
+        else
+        {
+            float4 prior = refl.history[shown];
+            old += prior * w;
+            float2 trend = refl.trend[shown].xy;
+            early += float4(with_brightness(prior.rgb, trend.x), second_moment(trend.x, trend.y)) * w;
+        }
         weight += w;
     }
+    early = weight > 0.01 ? early / weight : 0;
+    early.w = deviation_of(luminance(early.rgb), early.w);
     return weight > 0.01 ? old / weight : 0;
 }
 
@@ -48,6 +63,8 @@ struct Seen
 {
     Gathered now;
     float4 old;  // radiance, frames in it
+    float response;
+    float4 early;
 }
 Seen see(uint2 pixel, uint2 quad, Pixel p)
 {
@@ -59,23 +76,31 @@ Seen see(uint2 pixel, uint2 quad, Pixel p)
     float2 at = frac(float2(to_unit(hash(seed, refl.frame, 6)), to_unit(hash(seed, refl.frame, 8))) + float2(place, reversebits(place) >> 28) / 16.0);
     o.now = gather_probes(refl, pixel, p, refl.probe_samples * 2, refl.frame * 16 + place, seed, at, true);
     o.old = 0;
+    o.response = 0;
+    o.early = 0;
     if (refl.reset == 0 && (refl.flags & kUseTemporal) != 0)
     {
         float2 before = float2(pixel) + 0.5 + refl.jitter + refl.motion[pixel];
         float expected = surface_depth(refl, p, refl.previous.pixel(p.position, refl.size), before);
-        o.old = remembered(float2(quad) + refl.motion[pixel] * 0.5, p, expected, 0.03 * expected / max(0.1, p.n_dot_v));
+        o.old = remembered(float2(quad) + refl.motion[pixel] * 0.5, p, expected, 0.03 * expected / max(0.1, p.n_dot_v), o.early);
+        o.response = light_response(refl, pixel);
+        if (o.now.found) o.now.light = exposed(refl, pixel, o.now.light, o.old.w, o.response, p.n_dot_v);
     }
     return o;
 }
-float4 average(Seen s, bool changed)
+float4 average(Seen s, out float4 early)
 {
+    early = s.early;
     if (!s.now.found) return s.old;
-    float count = min((changed ? min(s.old.w, refl.relit != 0 ? 1 : 3) : s.old.w) + 1, refl.max_history);
-    return float4(lerp(s.old.rgb, s.now.light, 1 / count), count);
+    ProbeWeights w = probe_weights(refl, s.response, s.old, luminance(s.early.rgb), s.early.w);
+    float miss = luminance(s.now.light - s.early.rgb);
+    early.rgb = lerp(s.early.rgb, s.now.light, w.early);
+    early.w = sqrt(max(0, lerp(s.early.w * s.early.w, miss * miss, w.early)));
+    float3 base = lerp(s.old.rgb, s.early.rgb, w.catch_up);
+    return float4(lerp(base, early.rgb, w.slow), w.count);
 }
 
 // Two tiles per group, a thread for each 2x2: with one tile half of the lanes that run together would be idle.
-groupshared float4 gs_change[32];  // how much brighter it is now than before, its square, the brighter of both; whether that is known
 groupshared float4 gs_light[32];   // the new average, w: whether there is one
 groupshared float3 gs_position[32];
 groupshared float3 gs_normal[32];
@@ -101,31 +126,16 @@ void soft(uint group : SV_GroupID, uint local : SV_GroupThreadID)
         one_normal = refl.packed[pixel].y;
         seen = see(pixel, quad, one);
     }
-    float now = luminance(seen.now.light), before = luminance(seen.old.rgb), off = now - before;
-    bool known = shows < 4 && seen.now.found && seen.old.w >= 1;
-    gs_change[local] = known ? float4(off, off * off, max(now, before), 1) : 0;
-    GroupMemoryBarrierWithGroupSync();
-
-    // Whether the light changed, as all quads of the tile say together: by more than their differences scatter. One alone is too noisy
-    // for that, and to pull it towards such noise would lose light. Where nothing changed in the scene, nothing has to be noticed.
-    bool changed = false;
-    if ((refl.flags & kUnsettled) != 0)
-    {
-        float4 all = 0;
-        for (uint i = 0; i < 16; ++i) all += gs_change[first + i];
-        if (all.w >= 4)
-        {
-            float mean = all.x / all.w, error = sqrt(max(all.y / all.w - mean * mean, 0) / (all.w - 1));
-            changed = abs(mean) > 3 * error + 0.05 * all.z / all.w;
-        }
-    }
-    float4 light = shows < 4 ? average(seen, changed) : 0;
+    float4 early = 0;
+    float4 light = 0;
+    if (shows < 4) light = average(seen, early);
     gs_light[local] = float4(light.rgb, shows < 4 && light.w > 0 ? 1 : 0);
     gs_position[local] = one.position;
     gs_normal[local] = one.normal;
     GroupMemoryBarrierWithGroupSync();
 
-    if (!runs) return;
+    if (!runs || any(quad * 2 >= refl.size)) return;
+    refl.history_out[early_place(quad)] = float4(round_to_half(early.rgb, to_unit(hash(quad.x, quad.y, refl.frame + 912))), min(early.w, 60000));
     refl.soft_out[quad] = float4(round_to_half(light.rgb, to_unit(hash(quad.x, quad.y, refl.frame))), light.w);
     // Only for what is shown: a little of the four neighbours in the tile. In the average itself it would blur more with every frame.
     float3 shown = light.rgb * 8;
@@ -151,6 +161,7 @@ void soft(uint group : SV_GroupID, uint local : SV_GroupThreadID)
         float3 to = refl.view.eye.xyz + refl.view.across(float2(pixel) + 0.5 + refl.jitter, refl.size) * n.along - one.position;
         bool alike = abs(n.roughness - one.roughness) < 0.1 && abs(dot(to, one.normal)) < 0.01 * one.along && (packed.y == one_normal || dot(n.normal, one.normal) > 0.9);
         // On an edge the others look for themselves. Their average is what the quads around keep of the same surface.
-        refl.result_out[pixel] = float4(alike ? shown : average(see(pixel, quad, pixel_of(n, pixel)), changed).rgb, 1);
+        float4 unused;
+        refl.result_out[pixel] = float4(alike ? shown : average(see(pixel, quad, pixel_of(n, pixel)), unused).rgb, 1);
     }
 }

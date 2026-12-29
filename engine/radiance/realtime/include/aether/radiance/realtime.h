@@ -99,6 +99,11 @@ public:
     // albedo for the light that leaves. rgba16_float; A counts the frames in it. Two images take turns: ask again after every record().
     rhi::TextureHandle result() const;
 
+    // Evidence of a local lighting change, from the same probe rays
+    // evaluated before and after a switch. R16F, zero to one. Empty
+    // when no switch is recent. Same pixels and lifetime as result().
+    rhi::TextureHandle light_change() const;
+
     // For passes that read the light where their own rays hit, such as reflections: see gi_lookup.slang.
     // Which light: what the latest record() left, so it includes that frame's changes as far as its cells have been lit since;
     //   a cell is lit again every few frames. Valid after the first record() until the next one; fetch it again every frame.

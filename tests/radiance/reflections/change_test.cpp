@@ -2,16 +2,18 @@
 #include "truth.h"
 
 #include <algorithm>
+#include <array>
 
 using namespace test;
 namespace {
 
-// A glowing room with a black block above a metal floor. The block sends no light, so that the light in the world, which the GI
+// A glowing room with a black block above the floor. The block sends no light, so that the light in the world, which the GI
 // updates in its own time, hardly depends on it.
-SceneData room(float roughness) {
+SceneData room(float roughness, bool wood = false) {
     SceneData d;
     d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.1f, 100));
-    d.add(quad({0, 0.02f, 0}, {1.9f, 0, 0}, {0, 0, -1.9f}), metal(roughness));
+    const RtMaterial floor = wood ? RtMaterial{.base_color = {0.2f, 0.2f, 0.2f}, .roughness = roughness} : metal(roughness);
+    d.add(quad({0, 0.02f, 0}, {1.9f, 0, 0}, {0, 0, -1.9f}), floor);
     d.add(box({-0.3f, 0.5f, -1.2f}, {0.3f, 1.1f, -0.6f}), matte(0));
     return d;
 }
@@ -26,17 +28,21 @@ double difference(const Stage::Pixels& a, const Stage::Pixels& b) {  // summed, 
 }  // namespace
 
 TEST_CASE("the reflection of something that went away goes away") {
-    for (const float roughness : {0.0f, 0.2f, 0.4f, 0.7f}) {
-        Stage s(room(roughness), kFrom, kTo);
+    struct Finish { float roughness; bool wood = false; };
+    for (const auto [roughness, wood] : {Finish{0}, Finish{0.2f}, Finish{0.4f}, Finish{0.7f}, Finish{0.54f, true}}) {
+        Stage s(room(roughness, wood), kFrom, kTo);
         s.frames(100);
-        const Stage::Pixels with = s.result();
+        const Stage::Pixels with = s.result(!wood);
+        const auto block = s.data.objects.back();
         s.data.objects.pop_back();
         Stage empty(s.data, kFrom, kTo);
         empty.frames(100);
-        const Stage::Pixels without = empty.result();
+        const Stage::Pixels without = empty.result(!wood);
         // Where the block is seen, and with signs, so that noise averages out.
         std::vector<std::size_t> seen;
-        for (std::size_t i = 0; i < with.size(); ++i)
+        // The lower half shows the floor, below the block itself. Include
+        // non-metallic quads to check that a moving occluder clears too.
+        for (std::size_t i = wood ? with.size() / 2 : 0; i < with.size(); ++i)
             if (luminance(without[i]) - luminance(with[i]) > 0.25 * luminance(without[i])) seen.push_back(i);
         REQUIRE(seen.size() > 200);
         const auto missing = [&](const Stage::Pixels& now) {
@@ -47,13 +53,29 @@ TEST_CASE("the reflection of something that went away goes away") {
         int half = 0, tenth = 0;
         for (int frame = 1; frame <= 90 && tenth == 0; ++frame) {
             s.frames(1);
-            const double left = missing(s.result());
+            const double left = missing(s.result(!wood));
             if (half == 0 && left < 0.5) half = frame;
             if (left < 0.1) tenth = frame;
         }
-        MESSAGE("roughness ", roughness, ": seen by ", seen.size(), " pixels; half gone after ", half, " frames, 90% after ", tenth);
+        MESSAGE("roughness ", roughness, " on wood ", wood, ": seen by ", seen.size(), " pixels; half gone after ", half, " frames, 90% after ", tenth);
         CHECK(tenth > 0);
         CHECK(tenth <= (roughness == 0 ? 10 : 40));
+        if (wood) {
+            // A long average alone hides the flashes but leaves the block in
+            // view for 27 frames. Require the moving reflection to catch up.
+            CHECK(tenth <= 20);
+            // A dark reflection also has to reappear while the room stays lit.
+            s.frames(100);
+            s.data.objects.push_back(block);
+            int back = 0;
+            for (int frame = 1; frame <= 90 && back == 0; ++frame) {
+                s.frames(1);
+                if (missing(s.result(false)) > 0.9) back = frame;
+            }
+            MESSAGE("90% of the dark reflection back after ", back, " frames");
+            CHECK(back > 0);
+            CHECK(back <= 20);
+        }
     }
 }
 
@@ -211,4 +233,94 @@ TEST_CASE("a glossy reflection of a small lamp keeps its light as the viewer wal
     CHECK(change < 0.022);
     CHECK(position_error < 0.16);
     CHECK(peak_error < 0.5);
+}
+
+// Several quads see the same probe. A ray which happens to hit the
+// small panel should not be mistaken for a lamp switching on. The other
+// light changes every frame, like traffic outside a shop. Its finite
+// range cannot reach any part of the room.
+TEST_CASE("a small panel reflected in varnish stays steady while a distant light changes") {
+    constexpr std::uint32_t w = 192, h = 112, side = 16;
+    SceneData d;
+    d.add(box({-2, 0, -2}, {2, 2.6f, 2}, true), matte(0.04f, 1));
+    d.add(quad({0, 0.02f, 0}, {1.9f, 0, 0}, {0, 0, -1.9f}), {.base_color = {0.2f, 0.2f, 0.2f}, .roughness = 0.38f});
+    d.add(quad({0, 1.16f, -1.84f}, {0.12f, 0, 0}, {0, 0.2f, 0}), matte(0, 900));
+    d.light({.type = RtLightType::point, .position = {12, 2, 0}, .intensity = 500, .range = 1});
+    d.light({.type = RtLightType::point, .position = {0.6f, 1.9f, -0.5f}, .intensity = 0, .radius = 0.05f});
+    Stage s(std::move(d), {0, 1.4f, 1.8f}, {0, 0.14f, -0.1f}, {.detail = 0.46f}, w, h);
+    s.frames(64);
+
+    // Track local changes as well as energy. Darkening the panel alone
+    // must not pass the stability test.
+    using Patches = std::array<double, 6 * 3>;
+    const auto sample = [&] {
+        const Stage::Pixels image = s.result(false);
+        Patches out{};
+        for (std::uint32_t y = 0; y < 3 * side; ++y)
+            for (std::uint32_t x = 0; x < 6 * side; ++x)
+                out[y / side * 6 + x / side] += luminance(image[(40 + y) * w + 48 + x]) / (side * side);
+        return out;
+    };
+    Patches previous = sample();
+    double settled = 0;
+    for (const bool traffic : {false, true}) {
+        constexpr int length = 96;
+        double energy = 0, jump = 0, peak = 0;
+        for (int i = 0; i < length; ++i) {
+            if (traffic) s.data.lights[0].intensity = i % 2 ? 500.0f : 200.0f;
+            s.frames(1);
+            const Patches current = sample();
+            for (std::size_t j = 0; j < current.size(); ++j) {
+                const double change = std::abs(current[j] - previous[j]);
+                energy += current[j];
+                jump += change;
+                peak = std::max(peak, change);
+            }
+            previous = current;
+        }
+        const double mean = energy / (length * previous.size());
+        MESSAGE("traffic ", traffic, ", mean ", mean, " nits, mean relative change ", jump / energy, ", largest local jump ", peak);
+        if (!traffic) settled = mean;
+        REQUIRE(mean > 1);
+        CHECK(close(mean / settled, 1, 0.07));
+        CHECK(jump / energy < 0.008);
+        CHECK(peak / mean < 0.20);
+    }
+
+    // Now a lamp in the room really does switch, with traffic still passing.
+    // The panel stays on. Measure the added light against the settled change.
+    const auto after = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            s.data.lights[0].intensity = i % 2 ? 500.0f : 200.0f;
+            s.frames(1);
+        }
+        double sum = 0;
+        for (double patch : sample()) sum += patch;
+        return sum / previous.size();
+    };
+    s.data.lights[1].intensity = 2400;
+    const double lit = after(8), change = after(64) - settled;
+    s.data.lights[1].intensity = 0;
+    const double dark = after(8);
+    REQUIRE(change > 1);
+    MESSAGE("lamp adds ", change, " nits, fraction after eight frames on ", (lit - settled) / change, ", off ", (dark - settled) / change);
+    CHECK(close((lit - settled) / change, 1, 0.15));
+    CHECK(std::abs(dark - settled) < 0.15 * change);
+
+    // A sign switches its own emission without moving. Unlike the point
+    // lamp its image can be a large part of the reflection, even where
+    // the diffuse light changes very little. Test both directions against
+    // the settled signal while the remote light is still changing.
+    after(64);
+    Vec3& panel = s.data.materials.back().emissive;
+    const Vec3 on = panel;
+    REQUIRE(on.x == 900);
+    panel = {};
+    const double out = after(40), floor = after(100);
+    panel = on;
+    const double back = after(40), amount = settled - floor;
+    REQUIRE(amount > 1);
+    MESSAGE("panel adds ", amount, " nits, fraction after 40 frames off ", (out - floor) / amount, ", on ", (back - floor) / amount);
+    CHECK(std::abs(out - floor) < 0.1 * amount);
+    CHECK(std::abs(back - settled) < 0.1 * amount);
 }

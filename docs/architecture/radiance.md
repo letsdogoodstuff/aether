@@ -141,8 +141,9 @@ into dots on that floor: 1281 +- 1 specks, 99.9th percentile 109 %. Two stricter
 
 Rough surfaces that are no metals reflect about 4 % of the light, and that evenly. `refl_classify` finds the tiles of 8x8 pixels that
 hold nothing else, besides sky: soft tiles. There `refl_soft` looks up the screen probes for one pixel of 2x2, by turns, and keeps one
-average over frames for the four (`soft`, a texel for 2x2 pixels, instead of `history` and `trend`). All other tiles go the usual way
-(`refl_rough`, or rays). When a tile changes its kind, each side takes over the other's average.
+average over frames for the four (`soft`, a texel for 2x2 pixels). A second estimate uses part of the otherwise idle `history`
+texture, as described below. All other tiles go through `refl_rough` or rays. When a tile changes its kind, rough surfaces
+carry their estimates across the boundary.
 
 GPU time of all reflection passes, release, M4, radiance, 1920x1080 internal and output, at rest, medians of three pairs by turns, measured on
 3638e9d. The CPU moved 1.2 GB/s in the median, 21 GB/s for a moment; the pairs of a scene differ by 0.02 ms at most:
@@ -161,6 +162,59 @@ Against the path tracer (village at night at rest, 2048 samples, linear light, 8
 | the 5 % of places where both differ most | 25.9 % | 24.6 % |
 
 `change_test.cpp` holds what may not get slower: 90 % of a lamp's light within 8 frames of its switch, also on rough floors.
+
+## Rough wood near small bright lights
+
+A screen probe can feed sixteen quads. A single bright observation would sometimes pass
+the old agreement test as a change of lighting across the tile. Throwing away the older
+samples at that moment gave the bright ray most of the weight. The effect stood out
+while lights far from the camera were moving or switching on and off.
+
+* `RealtimeGi::light_change()` exposes the existing comparison of the same probe rays before and
+  after a lighting edit. It returns an empty handle while the change map is idle. The reflection
+  pass uses that evidence at the receiving surface to shorten its average after a switch.
+  A ray that helped detect the switch can itself be unusually bright. Give the extra
+  weight to the following independent sample. Glossy dielectrics retain their estimate
+  of the noise when only a distant light changed.
+* On rough dielectrics, a second, faster mean passes an observation to the display over
+  several frames. The two means together have the former mean age once settled. While an
+  object moves, the slow estimate can catch up to a persistent change in the fast one.
+  Only the **previous** estimates and deviation determine this extra weight.
+* On a soft tile the first 4×4 of the 8×8 per-pixel history is otherwise unused. It holds
+  the fast RGB and a deviation for each quad. Mixed tiles reuse their luminance trend.
+  Transfer the two estimates with the surface, recovering the actual representative at an
+  edge or beside sky. Reject incompatible finishes and keep the ray path out of those
+  shared slots even when detail changes live. No new render target or dispatch.
+* On a newly visible grazing edge, irradiance divided by π gives a broad estimate in nits.
+  Use it during the first two rough observations, reducing the influence of a borrowed
+  probe. The directional samples take over immediately after that. Skip camera cuts and
+  views with history disabled.
+
+The regression in [change_test.cpp](../../tests/radiance/reflections/change_test.cpp)
+looks at eighteen 16×16 areas on a varnished floor at 192×112, with a 900 nit panel and
+reflection detail 0.46. It allows 64 frames to settle, then watches 96 frames at rest and
+96 with a point light switching outside the room, beyond its range. It also switches a
+lamp **in** the room, turns the panel off and back on, and tests the disappearance and
+return of an occluder in another scene.
+[energy_test.cpp](../../tests/radiance/reflections/energy_test.cpp) changes reflection detail
+on a 127×73 viewport and tests the shortest histories.
+
+On Apple M4 with Metal validation, the same chamber and the same probes gave these
+results with the earlier and revised reflection shaders. Absolute numbers vary a little
+between runs. The tests constrain the relative jumps, mean energy and response time.
+
+| Floor measurement | Earlier | Revised |
+| --- | ---: | ---: |
+| Largest jump at rest, nits | 0.234 | 0.063 |
+| Largest jump with the distant light switching, nits | 4.700 | 0.088 |
+| Mean with the distant light switching, nits | 5.423 | 5.432 |
+| Extra light present 8 frames after the local lamp went on | 96.7% | 102.1% |
+| Extra light left 8 frames after the local lamp went off | 4.2% | 3.5% |
+| Frames to remove 90% of the dark reflection on wood | 10 | 7 |
+| Frames to restore 90% of that reflection | 12 | 13 |
+
+A slower prototype took 27 and 30 frames for the last two checks. The limit is now 20
+in both directions on wood. The separate lamp test still allows at most 8 frames.
 
 ## Reflections: a mirror that finds no light yet (2026-12-24)
 

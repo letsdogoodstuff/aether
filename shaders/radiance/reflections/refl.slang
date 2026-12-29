@@ -51,6 +51,9 @@ public struct Refl
     public Texture2D<float4> surface;     // roughness, metallic
     public Texture2D<float2> motion;      // to the previous position, in pixels, y down
 
+    public Texture2D<float> light_change;
+    public Texture2D<float4> irradiance;
+
     public RWStructuredBuffer<uint> rays;       // pixels that trace in this frame, x | y << 16
     public RWStructuredBuffer<uint> counters;   // see kCount*
     public RWStructuredBuffer<uint2> blurred;   // per screen probe a map, half4: radiance, 1 / distance
@@ -103,6 +106,8 @@ public struct Refl
 public static const uint kUseShadowRays = 1, kUseFewerRays = 2, kUseResolve = 4, kUseTemporal = 8, kUseFilter = 16, kUseProbes = 32, kUseVirtualMotion = 64, kUseCacheJitter = 128, kUseEmissiveRays = 256;
 public static const uint kStillRelit = 8;     // `relit` stays at this while lights change in every frame
 public static const uint kCameraRests = 512;  // in `flags`: the view is exactly that of the frame before
+public static const uint kLocalChange = 2048; // the light-change map is valid for this frame
+public static const uint kUseIrradiance = 4096;
 public static const uint kUnsettled = 1024;   // in `flags`: something in the scene changed not long ago, or the image is new
 
 // What a pixel's ray in traced_ray has to say.
@@ -389,16 +394,111 @@ public Gathered gather_probes(Refl r, uint2 pixel, Pixel p)  // every pixel for 
     return gather_probes(r, pixel, p, count, r.frame, seed, float2(to_unit(hash(seed, r.frame, 6)), to_unit(hash(seed, r.frame, 8))), false);
 }
 
+// One bright ray can reach all 16 quads of a tile. To notice light edits use
+// the change GI measured locally with the same rays before and after the edit.
+// A light across town need not affect this wall.
+public float light_response(Refl r, uint2 pixel)
+{
+    return (r.flags & kLocalChange) != 0 ? smoothstep(0.25, 0.90, r.light_change[pixel]) : 0;
+}
+
+// The edge of a rough dielectric may be visible for just one frame.
+// Fresnel makes a noisy single observation particularly bright at a
+// grazing angle. Start it near the broader illumination (irradiance / pi,
+// also in nits) until the directional average has two observations.
+public float3 exposed(Refl r, uint2 pixel, float3 light, float count, float response, float facing)
+{
+    if (count >= 2 || facing >= 0.5 || r.max_history < 2 || (r.flags & kUseIrradiance) == 0 || r.reset != 0 || (r.flags & kUseTemporal) == 0) return light;
+    float4 estimate = r.irradiance[pixel];
+    if (estimate.w <= 0) return light;
+    float trust = saturate(1 - count * 0.5) * (1 - response);
+    // A borrowed probe counts for only a fraction of a frame. Do not
+    // use it to light a dark edge until the surface has its own samples.
+    if (luminance(estimate.rgb) > luminance(light)) trust *= saturate(estimate.w);
+    return lerp(light, estimate.rgb, trust * (1 - smoothstep(0.18, 0.5, facing)));
+}
+
+// In a soft tile these pixels have no ray history. Use the first four
+// rows and columns of each 8x8 for a second estimate, one per quad.
+public uint2 early_place(uint2 quad) { return quad + (quad & ~uint2(3, 3)); }
+
+// Recover the representative that actually wrote the previous quad.
+// At the silhouette or an odd screen edge a turn can land in the sky
+// or outside the image. Repeat the same search as the writer.
+public uint2 old_representative(Refl r, uint2 quad)
+{
+    uint2 turn = quad_pixel(quad, r.frame - 1);
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint2 p = quad * 2 + (turn ^ uint2(i & 1, i >> 1));
+        if (any(p >= r.size)) continue;
+        if (r.old_packed[p].x != 0) return p;
+    }
+    return quad * 2;  // all sky: caller rejects the zero depth
+}
+
+// Keep the colour of a reflection when transferring a brightness
+// estimate between the quad and per-pixel paths.
+public float3 with_brightness(float3 colour, float target)
+{
+    float before = luminance(colour);
+    // Matching luminance after a hue change can overflow a half channel.
+    return min(before > 1e-6 ? colour * (target / before) : float3(target), 65504.0);
+}
+
+// A small amount of a bright reflection can dominate the uncertainty.
+// Interpolate mean squares, then recover the deviation after reprojection.
+public float second_moment(float mean, float deviation) { return mean * mean + deviation * deviation; }
+public float deviation_of(float mean, float moment) { return sqrt(max(0, moment - mean * mean)); }
+
+public struct ProbeWeights
+{
+    public float count;    // age to remember for the next frame
+    public float early, slow, colour;  // weights of the new observation
+    public float catch_up; // weight of the previous fast mean in the slow one
+}
+
+// A rare bright observation should reach the display over several frames.
+// Split one exponential mean into two with the same mean age once
+// settled. After a real switch the first mean passes samples directly.
+public ProbeWeights probe_weights(Refl r, float response, float4 old, float fast, float deviation)
+{
+    ProbeWeights w = {};
+    w.count = min(old.w + 1, lerp(r.max_history, min(2.0, r.max_history), response));
+    // A moving object can change the reflection without any lamp changing.
+    // Test the two prior estimates so the new sample cannot gain weight by
+    // being unusually bright.
+    if ((r.flags & kUnsettled) != 0 && old.w >= 8)
+    {
+        float slow = luminance(old.rgb);
+        float width = 0.24 * deviation + 0.012 * max(fast, slow) + 1e-6;
+        // A sustained drift in low noise lets both estimates follow a
+        // moving reflection. Keep the slow history long so one noisy
+        // observation during the motion still enters the display slowly.
+        float steady = 1 - smoothstep(0.15 * fast, 0.42 * fast + 1e-6, deviation);
+        float motion = steady * smoothstep(width, 1.5 * width, abs(fast - slow));
+        w.catch_up = 0.7 * motion;
+    }
+    // A ray that saw the change may itself be unusually bright.
+    // Apply the shorter history to the next independent sample.
+    float age = min(r.max_history, max(w.count, old.w));
+    float first = 1 + max(0, age - 4) * 0.22;
+    w.early = max(1 / first, w.catch_up);
+    w.slow = 1 / (age + 1 - first);
+    w.colour = 1 / age;
+    return w;
+}
+
 // The trend beside the long average: a short one that notices lasting changes, as in the diffuse light, and how much single frames
 // deviate from it. That is kept as a deviation, not as a variance, which half floats could not hold beyond 256 nits.
 //
 // Takes in a frame and returns how many frames still count of a long average that was `before`: few once the short one lies
 // elsewhere by more than its noise. They stay few for a while, since the change goes on for some frames and looks like noise soon.
 // Where nothing changed in the scene nothing has to be noticed, and an average that starts over loses light of rare bright rays.
-public float follow(Refl r, inout float4 trend, float brightness, float before, float frames, float confidence)
+public float follow(Refl r, inout float4 trend, float brightness, float before, float frames, float confidence, bool local)
 {
     static const float kFast = 0.25;
-    bool relit = r.relit != 0, switched = r.relit > kStillRelit;
+    bool relit = local && r.relit != 0, switched = local && r.relit > kStillRelit;
     float off = brightness - trend.x, usual = trend.y;
     trend.y = sqrt(lerp(trend.y * trend.y, off * off, max(0.04, 1 / (frames + 1)) * confidence));
     // A single frame counts only as far as its noise explains it. Else one rare bright ray would look like a lasting change.
@@ -407,7 +507,7 @@ public float follow(Refl r, inout float4 trend, float brightness, float before, 
     // After a light changed, the noise from before counts. If it had been steady until then, smaller differences do too. Where lights
     // change all the time, that would only add noise.
     float noise = (relit ? usual : trend.y) * sqrt(kFast / (2 - kFast) + 1 / frames) * (switched ? 1.75 : 2.5) + (switched ? 0.01 : 0.03) * max(before, trend.x);
-    if (abs(trend.x - before) > noise) trend.w = max(float(r.relit), 8);
+    if (abs(trend.x - before) > noise) trend.w = relit ? max(float(r.relit), 8) : 8;
     if (trend.w <= 0) return frames;
     trend.w = max(trend.w - 1, 0);
     return min(frames, relit ? 1 : 3);

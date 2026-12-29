@@ -197,6 +197,10 @@ RealtimeGi::~RealtimeGi() = default;
 const GiSettings& RealtimeGi::settings() const { return state_->desc.settings; }
 GiSettings& RealtimeGi::settings() { return state_->desc.settings; }
 rhi::TextureHandle RealtimeGi::result() const { return state_->textures.at(state_->frame % 2 == 0 ? "history_a" : "history_b"); }
+rhi::TextureHandle RealtimeGi::light_change() const {
+    if (!state_->noted) return {};
+    return state_->textures.at(state_->frame % 2 == 0 ? "change_a" : "change_b");
+}
 
 Result<RealtimeGi> RealtimeGi::create(rhi::Device& device, const RtScene& scene, const GiDesc& desc) {
     const auto bad = [](std::string message, std::string path) { return fail(ErrorCode::invalid_value, std::move(message), std::move(path)); };

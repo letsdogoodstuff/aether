@@ -162,6 +162,7 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
     gpu_refl::Refl& g = s.block;
     g.scene = *scene;
     g.gi = s.gi->lookup();
+    const auto change = s.gi->light_change();
     const auto four = [](Vec3 v, float w) { return gpu_refl::float4{v.x, v.y, v.z, w}; };
     const gpu_refl::View view{in.view.clip_from_world, four(in.view.eye, 0), four(in.view.forward, in.view.near_plane), four(in.view.right, in.view.far_plane), four(in.view.up, 0)};
     g.previous = s.started ? g.view : view;
@@ -172,7 +173,8 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
     g.previous_jitter = g.jitter;
     g.jitter = in.view.jitter;
     for (const auto& [out, texture] : {std::pair{&g.depth, in.surfaces.depth}, {&g.normal, in.surfaces.normal}, {&g.albedo, in.surfaces.albedo},
-                                       {&g.surface, in.surfaces.surface}, {&g.motion, in.surfaces.motion}}) {
+                                       {&g.surface, in.surfaces.surface}, {&g.motion, in.surfaces.motion},
+                                       {&g.light_change, change ? change : in.surfaces.depth}, {&g.irradiance, s.gi->result()}}) {
         const auto d = s.device->texture_descriptor(texture);
         if (!d) return std::unexpected(d.error());
         *out = *d;
@@ -206,10 +208,13 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
     if (g.reset != 0 || changed.distant_light_changed || !changed.changes.empty()) s.unsettled = 40;
     else if (s.unsettled > 0) --s.unsettled;
     g.moving = std::ranges::any_of(changed.changes, [](const RtChange& e) { return e.kind == RtChangeKind::moved || e.kind == RtChangeKind::deformed; }) ? 1 : 0;
-    g.resolve_samples = set.fewer_rays ? std::min(set.resolve_samples, 4u) : set.resolve_samples, g.probe_samples = set.probe_samples, g.max_history = set.max_history, g.bounces = set.bounces;
+    // Even with history disabled each estimate includes the current frame.
+    g.max_history = std::clamp(std::isfinite(set.max_history) ? set.max_history : 1.0f, 1.0f, 60000.0f);
+    g.resolve_samples = set.fewer_rays ? std::min(set.resolve_samples, 4u) : set.resolve_samples, g.probe_samples = set.probe_samples, g.bounces = set.bounces;
+    const bool irradiance = s.gi->settings().temporal && s.gi->settings().max_history > 0;
     g.flags = (set.shadow_rays ? 1u : 0u) | (set.fewer_rays ? 2u : 0u) | (set.resolve ? 4u : 0u) | (set.temporal ? 8u : 0u) | (set.filter ? 16u : 0u) | (set.probes ? 32u : 0u) |
               (set.virtual_motion ? 64u : 0u) | (set.cache_jitter ? 128u : 0u) | (set.emissive_rays ? 256u : 0u) |
-              (rests ? 512u : 0u) | (s.unsettled > 0 ? 1024u : 0u);
+              (rests ? 512u : 0u) | (s.unsettled > 0 ? 1024u : 0u) | (change ? 2048u : 0u) | (irradiance ? 4096u : 0u);
     // Quantise once on the CPU. An unchanged flags word is the full range.
     if (set.detail < 1)
         g.flags |= static_cast<std::uint32_t>((1 - std::clamp(set.detail, 0.0f, 1.0f)) * 255 + 0.5f) << 16;
@@ -267,7 +272,7 @@ Result<void> Reflections::record(rhi::CommandList& c, const RtFrame& changed, co
         c.barrier(Use::compute_write, kShared);
     }
     if (set.stages > 3) {
-        tiles("refl.soft", soft, gpu_refl::kSoftTileArgs, {now("soft"), "result"});
+        tiles("refl.soft", soft, gpu_refl::kSoftTileArgs, {now("soft"), history, "result"});
         tiles("refl.rough", rough, gpu_refl::kRoughTileArgs, {history, trend, "result"});
     }
     if (set.stages > 4) tiles("refl.gather", gather, gpu_refl::kRayTileArgs, {history, trend});

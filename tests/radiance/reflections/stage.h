@@ -67,6 +67,7 @@ public:
         }
     }
 
+    ReflectionSettings& settings() { return reflections_->settings(); }
     std::uint32_t rays() const { return ok(reflections_->read_stats()).rays; }  // that pixels asked for in the latest frame
     using Pixels = std::vector<std::array<float, 3>>;
     // The light that arrives within the lobe of each pixel, in nits, in the latest frame alone. Zero beside metal, if `only_metals`.
