@@ -173,10 +173,22 @@ public bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint fr
     return unshadowed(light, number, s, pixel, frame, false, result, none);
 }
 
+// The plain direct programs only run after upload_lights checked the entire
+// buffer. Keep rectangle sampling, including its four-by-four visibility
+// distribution and specular MIS, out of their inner loop.
+public bool rectangular_source(Light light)
+{
+#ifdef PLAIN_DIRECT_LIGHTS
+    return false;
+#else
+    return light.type == kRect;
+#endif
+}
+
 // The picture of a point or spot lamp that has one, towards `from` seen from it.
 public float3 thrown(Light light, float3 from)
 {
-#ifdef NO_LAMP_PATTERNS  // the direct passes of scenes without such a lamp: the mere code made them a twentieth slower
+#ifdef PLAIN_DIRECT_LIGHTS
     return 1;
 #else
     return lamp_picture(nonuniform(light.pattern), nonuniform(light.pattern_sampler), light.type == kSpot, from, light.right.xyz, light.up.xyz, light.direction.xyz, light.right.w, light.direction.w);
@@ -187,7 +199,7 @@ public float3 thrown(Light light, float3 from)
 // What drifting clouds leave of the sun at p.
 public float shaded(Light light, float3 p)
 {
-#ifdef NO_LAMP_PATTERNS
+#ifdef PLAIN_DIRECT_LIGHTS
     return 1;
 #else
     return sun_shade(nonuniform(light.pattern), nonuniform(light.pattern_sampler), p, -light.direction.xyz, light.right, light.up.x);
@@ -207,7 +219,7 @@ public float3 open_light(Light light, float3 position, float3 normal)
     float d2 = dot(to, to), range = light.position.w;
     if (d2 >= range * range) return 0;
     float d = sqrt(d2), window = response(light, d2, d);
-    if (light.type == kRect)
+    if (rectangular_source(light))
     {
         if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return 0;
         return light.color.rgb * (window * rect_form_factor(position, normal, light.position.xyz, light.right.xyz, light.up.xyz));
@@ -264,7 +276,7 @@ bool unshadowed(Light light, uint number, Surface s, uint2 pixel, uint frame, bo
         float d2 = dot(to, to), range = light.position.w;
         if (d2 >= range * range) return false;
         float d = sqrt(d2);
-        if (light.type == kRect)
+        if (rectangular_source(light))
         {
             // Seen from behind there is nothing.
             if (light.two_sided == 0 && dot(light.direction.xyz, to) >= 0) return false;

@@ -357,7 +357,7 @@ void look_around<V : IVisibility>(V visibility, uint2 tile, uint thread)
         if (!ask && m.boxes != 0)
         {
             Light light = p.lights[m.told[kNumbers + bit]];
-            float size = light.type == kRect ? length(light.right.xyz) + length(light.up.xyz) : light.direction.w;
+            float size = rectangular_source(light) ? length(light.right.xyz) + length(light.up.xyz) : light.direction.w;
             float3 away = max(max(g_low - light.position.xyz, light.position.xyz - g_high), 0);
             bool near = dot(away, away) < light.position.w * light.position.w;
             for (uint i = 0; near && !ask && i < m.boxes; ++i)

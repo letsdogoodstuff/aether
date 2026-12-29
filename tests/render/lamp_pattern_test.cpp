@@ -108,6 +108,55 @@ TEST_CASE("a point lamp whose picture is black above leaves the ceiling dark") {
         for (std::uint32_t x = 0; x < kWidth; x += 7) CHECK(light(thrown, x, y) == light(plain, x, y));
 }
 
+TEST_CASE("a late panel or projector selects full direct light after many plain sources") {
+    Project p;
+    p.box("[0,-0.5,0]", "[20,1,20]");
+    p.s.add({{"SpotLight", R"({"lumens":2000,"outer_angle":0.6,"inner_angle":0.4,"pattern":"left.png","cast_shadows":false})"},
+             {"Transform", R"({"position":[0,3,0],"rotation":{"deg":[-90,0,0]}})"}});
+    const auto scene = p.s.extract();
+    REQUIRE(scene->lights.size() == 1);
+    const auto projector = scene->lights.front();
+    REQUIRE(static_cast<bool>(projector.pattern));
+    auto ordinary = projector;
+    ordinary.pattern = {};
+    for (const auto shadows : {render::Shadows::maps, render::Shadows::rays}) {
+        if (shadows == render::Shadows::rays && !device().has(rhi::Capability::ray_query)) continue;
+        for (const bool memory : {false, true}) {
+            if (memory && shadows != render::Shadows::rays) continue;
+            CAPTURE(render::to_string(shadows));
+            CAPTURE(memory);
+            const auto direct = [&](const render::RenderLight& last) {
+                auto copy = std::make_shared<render::RenderScene>(*scene);
+                copy->lights.clear();
+                // A painted source first also exercises the direct ray tile masks.
+                for (std::uint32_t i = 0; i < 65; ++i)
+                    copy->lights.push_back({.entity = {100 + i}, .type = render::LightType::point, .cast_shadows = memory && i < 12,
+                                            .position = {0, 60, 0}, .right = {-2, 2, 1}, .intensity = 100, .range = 1, .half_width = 1});
+                copy->lights.push_back(last);
+                return draw(copy, kAbove, {Buffer::direct}, [&](auto& q) {
+                    q.settings.shadows = shadows;
+                    q.width = kWidth;
+                    q.height = kHeight;
+                    q.frames = 2;
+                    q.ev100 = 6;
+                }).images[0];
+            };
+            const auto plain = direct(ordinary);
+            CHECK(sum(plain, 0, kWidth / 2 - 6, 0, kHeight) > 100);
+            const auto projected = direct(projector);
+            CHECK(sum(projected, 0, kWidth / 2 - 6, 0, kHeight) == 0);
+            CHECK(sum(projected, kWidth / 2 + 6, kWidth, 0, kHeight) > 100);
+            render::RenderLight panel{.entity = {500}, .type = render::LightType::rect, .cast_shadows = false, .position = {0, 3, 0},
+                                      .direction = {0, 1, 0}, .right = {1, 0, 0}, .up = {0, 0, 1}, .intensity = 1000, .range = 20,
+                                      .half_width = 0.5f, .half_height = 0.25f};
+            CHECK(sum(direct(panel), 0, kWidth, 0, kHeight) == 0);  // a plain bulb would light the floor from either side
+            panel.direction.y = -1;
+            CHECK(sum(direct(panel), 0, kWidth, 0, kHeight) > 100);
+            CHECK(direct(ordinary).values == plain.values);
+        }
+    }
+}
+
 TEST_CASE("a picture that is not there leaves the lamp as it is, and the scene says so") {
     Project p;
     p.box("[0,-0.5,0]", "[20,1,20]");
