@@ -88,6 +88,7 @@ func test():
 		print(view.problem)
 		quit(2)
 		return
+	check(not view.has_picture(),"no picture before the first draw")
 	var handle = view._light
 	check(view.host_times().is_empty(),"timing disabled by default")
 	view.measure_host = true
@@ -127,11 +128,23 @@ func test():
 		print(quality," differences ",difference(original,styled)," / ",difference(original,again))
 		check(difference(original,again)<.012,"restored image "+quality)
 		check(handle==view._light and view.on and view.problem.is_empty(),"live switch")
+		check(view.has_picture(),"showing lit picture "+quality)
 		view.restart()
+		check(view.has_picture(),"ordinary restart retains the last picture")
+		view.discard_picture()
+		check(not view.has_picture() and not view.arrived,"hard cut hides shown and queued pictures")
+		# Simulate a final capture callback from the previous scene.
+		view.arrived = true
 		check(view.set_style("Stylized"),"new world")
+		await frames(1)
+		check(not view.has_picture(),"no late pre-cut input on "+quality)
+		await frames(2)
+		check(view.has_picture(),"fresh frame after hard cut on "+quality)
 		await frames(5)
 	check(not root.has_focus() and root.current_screen==1,"display")
 	view.end()
+	view.discard_picture()
+	check(not view.has_picture(),"nothing shown after end")
 	view.queue_free()
 	scene.queue_free()
 	await frames(5)

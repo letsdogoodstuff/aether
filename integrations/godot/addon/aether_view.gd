@@ -264,6 +264,7 @@ var _frames := 0
 var _cut := true
 var _new_world := false
 var _jumped := false
+var _discard_input := false
 var _solid := []
 var _now := {}               # the view being painted
 var _size := Vector2i.ZERO
@@ -477,6 +478,7 @@ func end() -> void:
 	next = 0
 	drawn = Vector2i.ZERO
 	arrived = false
+	_discard_input = false
 	_dirty = false
 	lens.clear()
 
@@ -595,8 +597,7 @@ func _resize() -> bool:
 	for texture: Texture2DRD in _lit + _depths:
 		texture.texture_rd_rid = RID()
 	_release()
-	_quad.hide()
-	arrived = false
+	_hide_picture()
 	var rd := RenderingServer.get_rendering_device()
 	var queue := rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_COMMAND_QUEUE,RID(),0)
 	if not _light.start(shaders,queue,size.x,size.y,bounce,scale):
@@ -1871,7 +1872,13 @@ func _process(delta: float) -> void:
 	_drain(3000)
 	if measure_host: mark = _interval("edits", mark)
 	# Light what was painted in the picture before, and show that now.
-	if arrived:
+	if _discard_input:
+		# A tap can still finish between the cut and this update. Do not
+		# submit it. Only _paint below will use the replacement scene.
+		arrived = false
+		got_glow = false
+		_discard_input = false
+	elif arrived:
 		arrived = false
 		if _light.light(next,_now.view,_now.lamps):
 			_paper.set_shader_parameter("lit",_lit[next])
@@ -2080,7 +2087,29 @@ func set_quality(bounce: bool, fraction: float) -> void:
 	_size = Vector2i.ZERO
 
 
-# Another place, with light of its own: nothing of the one before is left.
+# The main viewport normally shows the previous frame. During startup and
+# resize the game camera is visible until the first lit picture is ready.
+func has_picture() -> bool:
+	return on and is_instance_valid(_quad) and _quad.visible
+
+
+func _hide_picture() -> void:
+	arrived = false
+	_discard_input = true
+	_quad.hide()
+	if is_instance_valid(camera) and camera.is_inside_tree():
+		RenderingServer.viewport_attach_camera(get_viewport().get_viewport_rid(),camera.get_camera_rid())
+
+
+# For a hard cut that cannot show the old content even for one frame. The
+# normal restart keeps presenting the last image while the next is prepared.
+func discard_picture() -> void:
+	if on:
+		_hide_picture()
+		restart()
+
+
+# Another place, with light of its own. Discard all lighting history.
 func restart() -> void:
 	_cut = true
 	_new_world = true
