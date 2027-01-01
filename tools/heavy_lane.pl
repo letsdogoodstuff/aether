@@ -45,16 +45,16 @@ if ($kind eq 'results') {
 } elsif ($kind eq 'build') {
     nap(0.25) until my_turn() && take('-build', LOCK_EX);
 } else {
-    my $kept = 0;
-    until (my_turn() && take('', LOCK_EX)) {
-        if (!$kept && ($first || aged())) { flock(file('-alone-ahead'), LOCK_SH) or die "lock: $!\n"; $kept = 1 }
-        nap(0.25);
-    }
-    leave('-alone-ahead');
-    # The one build under way may end, but no other begins before this: one after the other kept the GPU idle for minutes (2026-12-24).
+    nap(0.25) until my_turn();
+    leave($door); leave($ahead);  # pictures may pass until the build is over
+    # First the build's: the one under way may end, but no other begins before this, and the pictures go on meanwhile. The other way
+    # round the GPU stood idle until the build had ended, up to five minutes (2026-12-26). Everybody takes these two in this order.
     flock(file('-build-ahead'), LOCK_SH) or die "lock: $!\n";
-    nap(0.25) until take('-build', LOCK_EX);  # always after the GPU's, so that nobody waits for each other
+    nap(0.25) until take('-build', LOCK_EX);
     leave('-build-ahead');
+    flock(file('-alone-ahead'), LOCK_SH) or die "lock: $!\n";
+    nap(0.25) until take('', LOCK_EX);
+    leave('-alone-ahead');
 }
 leave($door); leave($ahead);
 
