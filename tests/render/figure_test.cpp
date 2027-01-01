@@ -210,6 +210,34 @@ struct PaintedFloor {
 };
 }  // namespace
 
+TEST_CASE("a painted floor retains the sliver of sun near the dark edge of a soft shadow") {
+    if (!device().has(rhi::Capability::ray_query)) return;
+    PaintedFloor floor(device());
+    Stage s;
+    s.add({{"SkyLight", R"({"intensity":0})"}});
+    s.add({{"DirectionalLight", R"({"lux":400,"angular_diameter":0.10})"}, {"Transform", R"({"rotation":{"deg":[-90,0,0]}})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[-5,20,0],"scale":[10,0.02,20]})"}});
+    floor.view.settings.aerial_perspective = 0;
+    floor.view.scene = s.extract();
+    const auto picture = floor.draw_floor(renderer());
+    // One frame after a cut, before history can conceal holes in the reconstruction.
+    // The plate shades x < 0. Its penumbra reaches 20 tan(0.05) = 1 m to
+    // either side. Each pixel spans 4.86 cm on the floor, so 11.5 to 14.5
+    // pixels inside the edge should still see about 9 to 16 % of the sun.
+    constexpr std::size_t side = PaintedFloor::side;
+    std::size_t dark = 0, total = 0;
+    for (std::size_t y = 4; y < side - 4; ++y) {
+        const int black = picture[y * side + 4];
+        REQUIRE(picture[y * side + side - 5] > black + 50);
+        for (std::size_t x = side / 2 - 15; x < side / 2 - 11; ++x) {
+            dark += picture[y * side + x] <= black + 3 ? 1u : 0u;
+            ++total;
+        }
+    }
+    MESSAGE("pixels left at full shadow in the penumbra: ", dark, " of ", total);
+    CHECK(dark * 10 < total);
+}
+
 TEST_CASE("a painted floor needs no second copy of rigid geometry, and shadow maps can still draw it") {
     auto gpu = ok(rhi::Device::create({}));
     if (!gpu.has(rhi::Capability::ray_query)) return;

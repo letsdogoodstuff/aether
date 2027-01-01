@@ -55,15 +55,22 @@ float3 soften_sun(uint2 pixel, float depth, float4 direct)
 {
     Frame frame = combine_params.frame;
     int2 p = int2(pixel), last = int2(frame.size) - 1;
-    // Avoid the larger kernel over continuous stretches of sun or shade.
+    // Skip continuous sun or shade. A few isolated checks miss the rare
+    // visible ray near the umbra and switch the estimate to black for a
+    // frame (and conversely near full sun). Eight bilinear reads cover all
+    // 24 neighbours in the inner 5 x 5. Each ray gives one of two endpoints
+    // of the same sun's visibility, so opposite differences cannot cancel.
+    float2 texel = 1.0 / float2(frame.size);
+    float2 uv = (float2(pixel) + 0.5) * texel;
     float differences = 0;
     for (int axis = 0; axis < 4; ++axis)
     {
-        int2 step = axis == 0 ? int2(1,0) : axis == 1 ? int2(0,1) : axis == 2 ? int2(2,2) : int2(-2,2);
-        differences += abs(combine_params.direct.Load(int3(clamp(p + step, 0, last), 0)).a - direct.a)
-                     + abs(combine_params.direct.Load(int3(clamp(p - step, 0, last), 0)).a - direct.a);
+        float2 step = axis == 0 ? float2(1,0) : axis == 1 ? float2(0,1) : axis == 2 ? float2(1,1) : float2(-1,1);
+        float2 offset = step * (1.5 * texel);
+        differences += abs(combine_params.direct.SampleLevel(combine_params.clamped, uv + offset, 0).a - direct.a)
+                     + abs(combine_params.direct.SampleLevel(combine_params.clamped, uv - offset, 0).a - direct.a);
     }
-    if (differences == 0) return direct.rgb;
+    if (differences < 1e-5) return direct.rgb;
     Light sun = combine_params.lights[0];
     if (sun.type != kDirectional || sun.casts_shadows == 0) return direct.rgb;
     int3 at = int3(p, 0);
