@@ -178,6 +178,30 @@ TEST_CASE("occlusion follows what moves and leaves nothing behind") {
     CHECK(on.errors.broad < 1.25);  // 1.66 when history was told apart by distance alone, 0.94 now
 }
 
+// A leaf has few pixels, and often one of them alone in its plane. Taken for the range of what is likely, its noise threw away what
+// earlier frames had gathered, and leaves swelled and faded as long as anything moved anywhere.
+TEST_CASE("leaves do not flicker while something else moves") {
+    Stage s;
+    s.add({{"SkyLight", R"({"nits":4000})"}});
+    s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,-0.5,0],"scale":[40,1,40]})"}});
+    std::uint32_t seed = 1;
+    const auto next = [&](float low, float high) { return seed = seed * 1664525u + 1013904223u, low + (high - low) * static_cast<float>(seed >> 8) / 16777216.0f; };
+    for (int i = 0; i < 400; ++i) {
+        const float x = next(-1, 1), y = next(0.05f, 1.2f), z = next(-1, 1), pitch = next(-80, 80), yaw = next(0, 360);
+        s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", std::format(R"({{"position":[{},{},{}],"rotation":{{"deg":[{},{},0]}},"scale":[0.2,0.004,0.1]}})", x, y, z, pitch, yaw)}});
+    }
+    const EntityId far = s.add({{"MeshRenderer", R"({"mesh":"asset:box"})"}, {"Transform", R"({"position":[0,0.1,30],"scale":[0.1,0.1,0.1]})"}});  // behind the eye
+    std::uint64_t tick = 0;
+    const Shot shot{"leaves", nullptr, [](float) { return look({0, 2.5f, 5}, {0, 0.5f, 0}, 30); }, 12, [&](float t) {
+        s.patch(far, "Transform", std::format(R"({{"position":[{},0.1,30]}})", t));
+        return s.extract(++tick);
+    }};
+    const Filmed on = film(shot, 640, 360, true, 64), off = film(shot, 640, 360, false, 32);
+    save(render::Image{.buffer = Buffer::final, .width = 640, .height = 360, .channels = 4, .bytes = on.last}, "ao_leaves");
+    MESSAGE("leaves, of 255: rms ", on.errors.rms, " broad ", on.errors.broad, " flicker ", on.flicker, ", without occlusion ", off.errors.rms, " ", off.errors.broad, " ", off.flicker);
+    CHECK(on.flicker < 2.5);  // 4.43 before, 1.82 now
+}
+
 // AETHER_SCENES=directory with window_room.scene.json render_tests -ns -tc="measure: occlusion"
 TEST_CASE("measure: occlusion" * doctest::skip()) {
     const char* folder = std::getenv("AETHER_SCENES");

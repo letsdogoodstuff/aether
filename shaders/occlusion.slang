@@ -33,6 +33,8 @@ static const uint kSteps = 16;        // to each side, at most
 static const float kBridge = 0.6;     // of the radius
 static const float kThickness = 0.005;  // of the distance: how far from a plane something still counts as in it
 static const float kLongest = 24;     // frames that count while something moves
+// What a mean of few directions may be off by, for each part that is hidden: where several lie in the plane, and where one does.
+static const float kUnsure = 0.15, kUnsureAlone = 0.5;
 static const uint kGathered[4] = { 3, 2, 0, 1 };  // where Gather puts the texels (0, 0), (1, 0), (0, 1), (1, 1)
 
 // A texel stands for one pixel of its block, so its distance is always that of a place where a surface really is.
@@ -191,7 +193,7 @@ void gathered(uint3 id, constexpr bool marked)
     float3 p = position_of(pixel, along), n = unpack_normal(params.normal.Load(int3(pixel, 0)).x);
 
     int2 corner = int2(floor(float2(pixel - place()) / kBlock));
-    float sum = 0, weight = 0, least = 2, most = -2;
+    float sum = 0, weight = 0, least = 2, most = -2, fits = 0;
     float2 middle = float2(corner + 1) / float2(texels());
     uint4 founds = params.found.Gather(params.corners, middle);
     float4 distances = params.distances.Gather(params.corners, middle);
@@ -206,6 +208,7 @@ void gathered(uint3 id, constexpr bool marked)
         sum += one.open * w;
         weight += w;
         if (same <= 0) continue;
+        fits += same;
         least = min(least, one.open);
         most = max(most, one.open);
     }
@@ -248,8 +251,10 @@ void gathered(uint3 id, constexpr bool marked)
             frames /= found;
             if (params.still == 0 && most >= least)
             {
-                // Something may have come near or gone away.
-                float spread = (most - least) * 0.25 + 0.02, inside = clamp(before, least - spread, most + spread);
+                // Something may have come near or gone away. But each mean is of few directions, which differ the more the less is
+                // open, and a leaf often has a single one: how far apart these are then does not tell how far off they are.
+                float noise = (1 - clamp((least + most) / 2, 0, 1)) * lerp(kUnsureAlone, kUnsure, saturate((fits - 1) / 2));
+                float spread = (most - least) * 0.25 + 0.02 + noise, inside = clamp(before, least - spread, most + spread);
                 if (abs(inside - before) > 0) frames = min(frames, 3);
                 before = inside;
                 frames = min(frames, kLongest - 1);

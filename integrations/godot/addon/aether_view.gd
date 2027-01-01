@@ -48,6 +48,19 @@ void main() {
 		vec3 x = abs(r.z - c.z) < abs(c.z - l.z) ? r - c : c - l, y = abs(u.z - c.z) < abs(c.z - b.z) ? u - c : c - b;
 		n = vec4(normalize(cross(x, y)) * 0.5 + 0.5, 0.06 * 127.0 / 255.0);
 	}
+	// Shadow rays leave a surface along its normal. Leaves often have normals that lie in the leaf itself: the rounding of
+	// the picture then decides which side a ray starts on, and the leaf blinks. Lift such a normal out of what is seen.
+	else if (d > 0.0) {
+		vec3 c = place(p, vec2(size)), r = place(p + ivec2(1, 0), vec2(size)), l = place(p - ivec2(1, 0), vec2(size));
+		vec3 u = place(p - ivec2(0, 1), vec2(size)), b = place(p + ivec2(0, 1), vec2(size));
+		vec3 x = r - l, y = u - b;
+		// Only within one even face. Across an edge the neighbours say nothing about this one.
+		if (abs(r.z + l.z - 2.0 * c.z) < 0.1 * length(x) && abs(u.z + b.z - 2.0 * c.z) < 0.1 * length(y)) {
+			vec3 face = normalize(cross(x, y)), m = normalize(n.xyz * 2.0 - 1.0);
+			float out_of = dot(m, face);
+			if (out_of < 0.1) n.xyz = normalize(m + face * (0.1 - out_of)) * 0.5 + 0.5;
+		}
+	}
 	if (d > 0.0 && length(place(p, vec2(size))) > 0.9 * push.lens.w) d = 0.0;  // a backdrop
 	vec4 paint = texelFetch(color, p, 0);
 	// Only use glow from the same fragment. The emitter-only pass can see
