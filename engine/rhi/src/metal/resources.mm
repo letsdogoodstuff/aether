@@ -1,4 +1,7 @@
+#include <algorithm>
 #include <format>
+#include <mutex>
+#include <vector>
 
 #include "internal.h"
 
@@ -250,6 +253,78 @@ Result<Descriptor> Device::sampler_descriptor(SamplerHandle handle) {
     return Descriptor{sampler->metal.gpuResourceID._impl};
 }
 
+// MetalFX never frees a temporal scaler: it and its filter hold each other (docs/architecture/rhi.md). So the next one of the
+// same kind is one that was given back. These are weak: whoever frees scalers, a later macOS for one, leaves nothing here.
+namespace {
+
+struct SpareScaler {
+    __weak id<MTL4FXTemporalScaler> metal;
+    __weak id<MTLDevice> device;
+    std::shared_ptr<std::atomic<int>> in_flight;
+    std::shared_ptr<std::atomic<bool>> stuck;
+    UpscalerDesc desc;
+};
+
+std::mutex spare_mutex;
+std::vector<SpareScaler>& spare_scalers() {
+    static std::vector<SpareScaler>& all = *new std::vector<SpareScaler>;  // for upscalers that go after the static objects
+    return all;
+}
+
+id<MTL4FXTemporalScaler> spare_scaler(id<MTLDevice> device, const UpscalerDesc& d) {
+    const std::lock_guard lock(spare_mutex);
+    auto& all = spare_scalers();
+    std::erase_if(all, [](const SpareScaler& s) { return s.metal == nil || s.device == nil || *s.stuck; });
+    const auto found = std::ranges::find_if(all, [&](const SpareScaler& s) {
+        const UpscalerDesc& o = s.desc;
+        return s.device == device && *s.in_flight == 0 && o.color == d.color && o.depth == d.depth && o.motion == d.motion && o.output == d.output && o.input_width == d.input_width &&
+               o.input_height == d.input_height && o.output_width == d.output_width && o.output_height == d.output_height && o.auto_exposure == d.auto_exposure;
+    });
+    if (found == all.end()) return nil;
+    const id<MTL4FXTemporalScaler> metal = found->metal;
+    all.erase(found);
+    return metal;
+}
+
+}  // namespace
+
+// One that was given back, or a new one. Nil if MetalFX refuses.
+id<MTL4FXTemporalScaler> detail::DeviceState::make_scaler(const UpscalerDesc& desc) {
+    if (const id<MTL4FXTemporalScaler> spare = spare_scaler(metal, desc); spare != nil) return spare;
+    if (desc.input_width == 0 || desc.input_height == 0 || desc.output_width < desc.input_width || desc.output_height < desc.input_height) return nil;
+    MTLFXTemporalScalerDescriptor* d = [MTLFXTemporalScalerDescriptor new];
+    d.colorTextureFormat = to_metal(desc.color);
+    d.depthTextureFormat = to_metal(desc.depth);
+    d.motionTextureFormat = to_metal(desc.motion);
+    d.outputTextureFormat = to_metal(desc.output);
+    d.inputWidth = desc.input_width;
+    d.inputHeight = desc.input_height;
+    d.outputWidth = desc.output_width;
+    d.outputHeight = desc.output_height;
+    d.autoExposureEnabled = desc.auto_exposure;
+    d.requiresSynchronousInitialization = YES;  // otherwise the first frames run a slower interim version
+    const auto turn = compile_turn();
+    const auto note = [&] {
+        const std::lock_guard lock(feedback->mutex);
+        feedback->scaler_made = now();
+    };
+    note();
+    const id<MTL4FXTemporalScaler> made = [d newTemporalScalerWithDevice:metal compiler:compiler];
+    if (made != nil) note();
+    return made;
+}
+
+detail::Upscaler::~Upscaler() {
+    @autoreleasepool {
+        if (metal == nil || !failure.empty() || *stuck) return;  // after a failure its encoder may still be open
+        // It would keep the pictures as well.
+        metal.colorTexture = metal.depthTexture = metal.motionTexture = metal.outputTexture = metal.exposureTexture = nil;
+        metal.fence = nil;
+        const std::lock_guard lock(spare_mutex);
+        spare_scalers().push_back({.metal = metal, .device = device, .in_flight = in_flight, .stuck = stuck, .desc = desc});
+    }
+}
+
 Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) {
     @autoreleasepool {
         if (auto ok = state_->alive("create upscaler"); !ok) return std::unexpected(std::move(ok.error()));  // MetalFX may use the GPU for it
@@ -260,33 +335,15 @@ Result<Owned<UpscalerHandle>> Device::create_upscaler(const UpscalerDesc& desc) 
         if (!plain(desc.color) || !plain(desc.output) || !plain(desc.motion) || !(is_depth(desc.depth) || desc.depth == Format::r32_float))
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value, .message = std::format("cannot scale {} with depth {} and motion {} to {}", to_string(desc.color), to_string(desc.depth),
                                                                                                               to_string(desc.motion), to_string(desc.output)), .path = "color"});
-        const bool sized = desc.input_width > 0 && desc.input_height > 0 && desc.output_width >= desc.input_width && desc.output_height >= desc.input_height;
-        MTLFXTemporalScalerDescriptor* d = [MTLFXTemporalScalerDescriptor new];
-        d.colorTextureFormat = to_metal(desc.color);
-        d.depthTextureFormat = to_metal(desc.depth);
-        d.motionTextureFormat = to_metal(desc.motion);
-        d.outputTextureFormat = to_metal(desc.output);
-        d.inputWidth = desc.input_width;
-        d.inputHeight = desc.input_height;
-        d.outputWidth = desc.output_width;
-        d.outputHeight = desc.output_height;
-        d.autoExposureEnabled = desc.auto_exposure;
-        d.requiresSynchronousInitialization = YES;  // otherwise the first frames run a slower interim version
         auto upscaler = std::make_shared<Upscaler>();
         upscaler->desc = desc;
         upscaler->fence = [state_->metal newFence];
-        const auto turn = compile_turn();
-        const auto note = [&] {
-            const std::lock_guard lock(state_->feedback->mutex);
-            state_->feedback->scaler_made = now();
-        };
-        note();
-        upscaler->metal = sized ? [d newTemporalScalerWithDevice:state_->metal compiler:state_->compiler] : nil;
+        upscaler->device = state_->metal;
+        upscaler->metal = state_->make_scaler(desc);
         if (upscaler->metal == nil)
             return state_->failure("create upscaler", Error{.code = ErrorCode::invalid_value,
                 .message = std::format("no scaler for {}x{} {} to {}x{} {}", desc.input_width, desc.input_height, to_string(desc.color),
                                        desc.output_width, desc.output_height, to_string(desc.output))});
-        note();
         return Owned<UpscalerHandle>(state_, state_->upscalers.insert(std::move(upscaler)));
     }
 }

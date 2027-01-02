@@ -70,10 +70,17 @@ using NativeInstance = MTLIndirectAccelerationStructureInstanceDescriptor;
 NativeInstance native_instance(const TlasInstance& instance, const Accel& blas);
 
 struct Upscaler {
+    Upscaler() = default;
+    ~Upscaler();  // leaves the scaler for the next of its kind, see `spare_scalers`
+    Upscaler(const Upscaler&) = delete;
+    Upscaler& operator=(const Upscaler&) = delete;
     id<MTL4FXTemporalScaler> metal;
     id<MTLFence> fence;
     std::shared_ptr<std::atomic<int>> in_flight = std::make_shared<std::atomic<int>>(0);
+    // A list that used it was dropped. MetalFX waits for that use the next time, and the GPU hangs for 4 s (docs/architecture/rhi.md).
+    std::shared_ptr<std::atomic<bool>> stuck = std::make_shared<std::atomic<bool>>(false);
     UpscalerDesc desc;
+    id<MTLDevice> device;
     std::string failure{};  // why it cannot be used any more; guarded by submit_mutex
 };
 
@@ -133,6 +140,7 @@ public:
     Result<std::shared_ptr<Buffer>> make_buffer(const BufferDesc& desc);
     Result<std::shared_ptr<Accel>> make_accel(std::uint64_t size, std::string_view label);
     // Of what was checked. They fill in only what is Metal's.
+    id<MTL4FXTemporalScaler> make_scaler(const UpscalerDesc& desc);
     Result<std::shared_ptr<Pipeline>> make_pipeline(const ShaderProgram& program, const GraphicsPipelineDesc& desc);
     Result<std::shared_ptr<Pipeline>> make_pipeline(const ShaderProgram& program, const ComputePipelineDesc& desc);
     Result<std::shared_ptr<Accel>> make_blas(const BlasDesc& desc, std::span<const std::shared_ptr<Buffer>> inputs);

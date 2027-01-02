@@ -322,6 +322,15 @@ Slang comes from `.toolchain/slang`, `AETHER_SLANG_DIR` or a download; without a
   (measured on macOS 26.6.1, also without the engine; without validation nothing throws). What switches the flag on is a
   guess: it was on after a recording with Instruments had ended. `upscale` turns whatever MetalFX throws into an error of the
   list, and that upscaler cannot be used again. The tests add the missing method to the validation layer.
+- MetalFX never frees a temporal scaler: it and its filter hold each other (`_M4FXTemporalScalingEffectBBR._filter`, a cycle that
+  `leaks` shows; measured on macOS 27.3.1, M5 Max, with 60 lines that use nothing of the engine). Each kept 63 MB from 853x480 to
+  1280x720, 77 with the pictures that it was given last. The Metal 3 class does the same, the spatial scaler does not. So a host
+  that stopped and started, or changed its size, lost that much every time. A scaler that is given back lets go of its pictures, and
+  the next one of the same kind in the process is that one. The list of them is weak, so a macOS that frees them leaves it empty.
+  A size that was never used before still costs its memory until the process ends.
+- A list that used a scaler and is dropped, not submitted, leaves MetalFX waiting for it: the next use hangs the GPU for 4 s and
+  the device is lost (macOS 27.3.1, also without the engine; not when the tests ran under API validation). Such a scaler is not used again: the next
+  `upscale` takes another. Of several lists that are recorded at once with one scaler, all have to be submitted or none.
 - Creating a MetalFX upscaler takes 0.1 to 0.35 s of the CPU, so programs do it on another thread while pictures go on.
 - An upscaler must be gone before the program's static objects go: MetalFX uses a framework that has static objects of its own,
   and destroying an upscaler after them ends the process ("mutex lock failed: Invalid argument"). So no static object may own one.

@@ -514,6 +514,7 @@ Result<Submission> Device::submit(CommandList list, std::span<const Submission> 
     const Submission submission{commands.queue, value};
     {
         const std::lock_guard guard(state_->lifetime_mutex);
+        *commands.sent = true;
         state_->pending.push_back({submission, commands.serial, std::move(commands.recorder), passes, std::move(commands.held), commands.label});
         commands.submitted = true;
     }

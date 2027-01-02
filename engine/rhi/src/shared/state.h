@@ -4,6 +4,7 @@
 // AllocationObject is, and then defines Buffer, Texture, Pipeline, Accel, Recorder, CommandState and DeviceState with what is its
 // own. The files beside this one are compiled with that internal.h.
 
+#include <atomic>
 #include <deque>
 #include <format>
 #include <map>
@@ -366,6 +367,7 @@ public:
     std::set<std::shared_ptr<Accel>> built_here;
     std::set<std::shared_ptr<Accel>> built_before;  // must be built by lists submitted earlier
     std::vector<std::shared_ptr<void>> held;  // released when the list was dropped or has finished
+    std::shared_ptr<std::atomic<bool>> sent = std::make_shared<std::atomic<bool>>(false);  // the GPU has it
 
 protected:
     CommandShared() = default;

@@ -451,6 +451,13 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
             }
             return s.use(t, command, use) ? t : nullptr;
         };
+        if (*upscaler->stuck) {
+            const id<MTL4FXTemporalScaler> fresh = s.device->make_scaler(d);
+            if (fresh == nil) return s.error(ErrorCode::internal, command, "no scaler in place of one whose commands were dropped");
+            s.held.emplace_back(nullptr, [old = upscaler->metal](void*) {});
+            upscaler->metal = fresh;
+            *upscaler->stuck = false;
+        }
         const id<MTL4FXTemporalScaler> scaler = upscaler->metal;
         const auto color = fetch(in.color, d.color, d.input_width, d.input_height, Use::compute_read, scaler.colorTextureUsage);
         const auto depth = fetch(in.depth, d.depth, d.input_width, d.input_height, Use::compute_read, scaler.depthTextureUsage);
@@ -483,6 +490,9 @@ void CommandList::upscale(UpscalerHandle handle, const UpscaleInputs& in) {
         scaler.depthReversed = in.reversed_depth;
         scaler.reset = in.reset;
         scaler.fence = upscaler->fence;
+        s.held.emplace_back(nullptr, [sent = s.sent, stuck = upscaler->stuck](void*) {
+            if (!*sent) *stuck = true;
+        });
         upscaler->failure = s.encode(*upscaler);
         if (!upscaler->failure.empty()) return s.error(ErrorCode::internal, command, upscaler->failure);
         s.add_barrier(MTLStageAll, MTLStageAll);

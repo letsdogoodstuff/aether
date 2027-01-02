@@ -277,6 +277,51 @@ TEST_CASE("the temporal upscaler converges to the native image") {
 }
 
 #if defined(__APPLE__)
+// MetalFX frees none of them (docs/architecture/rhi.md), so a host that switches its picture on and off would fill the memory.
+TEST_CASE("upscalers that come and go take the memory of one") {
+    if (!device().has(rhi::Capability::temporal_upscaler)) return;
+    constexpr std::uint32_t width = 852, height = 480, out_width = 1280, out_height = 720;
+    const auto use_one = [&](rhi::Device& d) {
+        const auto texture = [&](rhi::Format format, std::uint32_t w, std::uint32_t h) {
+            return ok(d.create_texture({.format = format, .width = w, .height = h, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage | rhi::TextureUsage::attachment, .label = "upscaled"}));
+        };
+        const auto color = texture(rhi::Format::rgba16_float, width, height), depth = texture(rhi::Format::r32_float, width, height);
+        const auto motion = texture(rhi::Format::rg16_float, width, height), output = texture(rhi::Format::rgba16_float, out_width, out_height);
+        const auto upscaler = ok(d.create_upscaler({.depth = rhi::Format::r32_float, .input_width = width, .input_height = height, .output_width = out_width, .output_height = out_height, .label = "comes and goes"}));
+        auto list = ok(d.begin_commands(rhi::QueueType::graphics, "comes and goes"));
+        for (const auto* t : {&color, &depth, &motion}) list.barrier(*t, rhi::Use::none, rhi::Use::compute_read);
+        list.barrier(output, rhi::Use::none, rhi::Use::compute_write);
+        list.upscale(upscaler, {.color = color, .depth = depth, .motion = motion, .output = output, .reset = true});
+        ok(d.submit(std::move(list)));
+        ok(d.wait_idle());
+    };
+    const auto taken = [&](const auto& turn) {
+        turn();
+        ok(device().wait_idle());
+        const std::uint64_t before = device().memory().driver_allocated;
+        for (int i = 0; i < 4; ++i) turn();
+        ok(device().wait_idle());
+        const std::uint64_t after = device().memory().driver_allocated;
+        return after > before ? (after - before) >> 20 : 0;
+    };
+    CHECK(taken([&] { use_one(device()); }) < 40);  // 77 MB each, 308 in all, on macOS 27.3.1
+    // Commands that are dropped leave MetalFX waiting for them. Without the validation layer the GPU hung for 4 s after that.
+    {
+        const auto upscaler = ok(device().create_upscaler({.depth = rhi::Format::r32_float, .input_width = width, .input_height = height, .output_width = out_width, .output_height = out_height}));
+        const auto texture = [&](rhi::Format format, std::uint32_t w, std::uint32_t h) {
+            return ok(device().create_texture({.format = format, .width = w, .height = h, .usage = rhi::TextureUsage::sampled | rhi::TextureUsage::storage | rhi::TextureUsage::attachment, .label = "dropped"}));
+        };
+        const auto color = texture(rhi::Format::rgba16_float, width, height), depth = texture(rhi::Format::r32_float, width, height);
+        const auto motion = texture(rhi::Format::rg16_float, width, height), output = texture(rhi::Format::rgba16_float, out_width, out_height);
+        auto list = ok(device().begin_commands(rhi::QueueType::graphics, "dropped"));
+        list.upscale(upscaler, {.color = color, .depth = depth, .motion = motion, .output = output, .reset = true});
+        CHECK(list.errors().empty());
+    }
+    use_one(device());
+    // A host that stops ends its device too.
+    CHECK(taken([&] { auto own = ok(rhi::Device::create({})); use_one(own); }) < 40);
+}
+
 TEST_CASE("a failure inside MetalFX is an error and breaks nothing else") {
     if (!device().has(rhi::Capability::temporal_upscaler)) return;
     const auto make = [](rhi::Format format, std::uint32_t size, const char* label) {
